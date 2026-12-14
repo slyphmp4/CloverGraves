@@ -1,6 +1,5 @@
 package com.slyph.clovergraves.listeners;
 
-import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
 import com.slyph.clovergraves.AxGraves;
 import com.slyph.clovergraves.api.events.GravePreSpawnEvent;
 import com.slyph.clovergraves.api.events.GraveSpawnEvent;
@@ -11,45 +10,45 @@ import com.slyph.clovergraves.grave.placement.BukkitBlockProbe;
 import com.slyph.clovergraves.grave.placement.PlacementSettings;
 import com.slyph.clovergraves.grave.placement.SafeLocationFinder;
 import com.slyph.clovergraves.schedulers.SaveGraves;
+import com.slyph.clovergraves.utils.BlacklistUtils;
 import com.slyph.clovergraves.utils.CloverLogger;
 import com.slyph.clovergraves.utils.ExperienceUtils;
 import com.slyph.clovergraves.utils.InventoryOrderSnapshot;
+import com.slyph.clovergraves.utils.InventoryUtils;
+import com.slyph.clovergraves.utils.LimitUtils;
 import com.slyph.clovergraves.utils.LocationUtils;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.EventExecutor;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
 import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
 
 import static com.slyph.clovergraves.AxGraves.CONFIG;
+import static com.slyph.clovergraves.AxGraves.LANG;
 import static com.slyph.clovergraves.AxGraves.MESSAGEUTILS;
 
 public class DeathListener implements Listener {
-    private static final Set<UUID> PENDING_EXPERIENCE_RESET = ConcurrentHashMap.newKeySet();
+    private final Map<PlayerDeathEvent, PendingDeath> pending = new IdentityHashMap<>();
+    private record PendingDeath(Grave grave, ItemStack[] retained) {}
 
     private static List<String> disabledWorlds;
     private static List<String> blacklistedDeathCauses;
     private static boolean overrideKeepInventory;
     private static boolean storeItems;
     private static boolean storeXP;
-    private static float xpKeepPercentage;
+    private static double xpKeepPercentage;
 
     public static void reload() {
         disabledWorlds = CONFIG.getStringList("disabled-worlds");
@@ -57,7 +56,7 @@ public class DeathListener implements Listener {
         overrideKeepInventory = CONFIG.getBoolean("override-keep-inventory", false);
         storeItems = CONFIG.getBoolean("store-items", true);
         storeXP = CONFIG.getBoolean("store-xp", true);
-        xpKeepPercentage = CONFIG.getFloat("xp-keep-percentage", 1f);
+        xpKeepPercentage = Math.clamp(CONFIG.getDouble("xp-keep-percentage", 1.0), 0.0, 1.0);
     }
 
     public DeathListener() {
@@ -71,6 +70,10 @@ public class DeathListener implements Listener {
             priority = EventPriority.HIGHEST;
         }
 
+        if (priority == EventPriority.MONITOR) {
+            CloverLogger.warn("MONITOR cannot modify death drops, using HIGHEST");
+            priority = EventPriority.HIGHEST;
+        }
         EventExecutor executor = (listener, event) -> {
             if (event instanceof PlayerDeathEvent deathEvent) onDeath(deathEvent);
         };
@@ -78,7 +81,11 @@ public class DeathListener implements Listener {
         plugin.getServer().getPluginManager().registerEvent(
                 PlayerDeathEvent.class, this, priority, executor, plugin, true
         );
-        plugin.getServer().getPluginManager().registerEvents(this, plugin);
+        plugin.getServer().getPluginManager().registerEvent(
+                PlayerDeathEvent.class, this, EventPriority.MONITOR, (listener, event) -> {
+                    if (event instanceof PlayerDeathEvent death) finishDeath(death);
+                }, plugin, false
+        );
     }
 
     public void onDeath(PlayerDeathEvent event) {
@@ -87,7 +94,9 @@ public class DeathListener implements Listener {
 
         if (debug) CloverLogger.info("[{}] creating grave", player.getName());
         if (disabledWorlds.contains(player.getWorld().getName())) return;
-        if (!player.hasPermission("axgraves.allowgraves")) return;
+        if (event.isCancelled() || player.getGameMode() == GameMode.SPECTATOR) return;
+        if (!player.hasPermission("axgraves.allowgraves") || LimitUtils.getGraveLimit(player) == 0) return;
+        if (event.getKeepInventory() && !overrideKeepInventory) return;
         if (SpawnedGraves.storage() == null) {
             if (debug) CloverLogger.warn("[{}] grave storage is not ready; preserving vanilla death drops", player.getName());
             return;
@@ -98,157 +107,94 @@ public class DeathListener implements Listener {
         Location location = player.getLocation().clone().add(0, -0.5, 0);
         GravePreSpawnEvent preSpawn = new GravePreSpawnEvent(player, location);
         Bukkit.getPluginManager().callEvent(preSpawn);
-        if (preSpawn.isCancelled()) return;
+        if (preSpawn.isCancelled() || !player.hasPermission("axgraves.allowgraves")) return;
+
+        boolean overrideInventory = event.getKeepInventory() && overrideKeepInventory;
+        boolean captureXP = storeXP && (!event.getKeepLevel() || overrideInventory);
+        if (storeXP && event.getKeepLevel() && !overrideInventory) suppressExperienceDrop(event);
+        int xp = captureXP ? (int) Math.round(ExperienceUtils.getExp(player) * xpKeepPercentage) : 0;
+        List<ItemStack> captured = new ArrayList<>();
+        List<ItemStack> remainingDrops = new ArrayList<>();
+        ItemStack[] retained = null;
+        if (storeItems && overrideInventory) {
+            retained = player.getInventory().getContents().clone();
+            for (int i = 0; i < retained.length; i++) {
+                if (!canCapture(retained[i], captured.size())) continue;
+                captured.add(retained[i]);
+                retained[i] = null;
+            }
+        } else if (storeItems) {
+            for (ItemStack drop : event.getDrops()) {
+                if (canCapture(drop, captured.size())) captured.add(drop);
+                else remainingDrops.add(drop);
+            }
+        }
+        if (captured.isEmpty() && xp == 0) return;
 
         relocateIfUnsafe(location, player, debug);
-        InventoryOrderSnapshot orderSnapshot = InventoryOrderSnapshot.capture(player.getInventory());
-
-        List<ItemStack> drops = new ArrayList<>();
-        List<ItemStack> originalDrops = new ArrayList<>(event.getDrops());
-        ItemStack[] originalInventory = null;
-        if (storeItems) {
-            boolean store = false;
-            if (!event.getKeepInventory()) {
-                store = true;
-                drops = new ArrayList<>(event.getDrops());
-            } else if (overrideKeepInventory) {
-                store = true;
-                originalInventory = player.getInventory().getContents();
-                drops = Arrays.asList(originalInventory);
-                player.getInventory().clear();
-            }
-            if (store) event.getDrops().clear();
+        Grave grave;
+        try {
+            grave = new Grave(location, player, captured, xp, System.currentTimeMillis(),
+                    InventoryOrderSnapshot.capture(player.getInventory()));
+        } catch (RuntimeException ex) {
+            CloverLogger.error("failed to create a grave for {}, preserving death drops and XP", player.getName(), ex);
+            return;
         }
 
-        int originalDroppedExp = event.getDroppedExp();
-        boolean originalShouldDropExperience = event.shouldDropExperience();
-        boolean originalKeepLevel = event.getKeepLevel();
-        int originalNewExp = event.getNewExp();
-        int originalNewLevel = event.getNewLevel();
-        int originalNewTotalExp = event.getNewTotalExp();
-
-        int xp = 0;
-        boolean xpCaptured = false;
-        if (storeXP) {
-            int currentXP = Math.max(0, ExperienceUtils.getExp(player));
-            xp = Math.round(currentXP * xpKeepPercentage);
-            xpCaptured = currentXP > 0;
-            event.setDroppedExp(0);
-            event.setShouldDropExperience(false);
+        pending.put(event, new PendingDeath(grave, retained));
+        if (!captured.isEmpty() && retained == null) {
+            event.getDrops().clear();
+            event.getDrops().addAll(remainingDrops);
+        }
+        if (captureXP) {
+            suppressExperienceDrop(event);
             event.setKeepLevel(false);
             event.setNewExp(0);
             event.setNewLevel(0);
             event.setNewTotalExp(0);
         }
+    }
 
-        if (drops.isEmpty() && xp == 0) return;
+    private static void suppressExperienceDrop(PlayerDeathEvent event) {
+        event.setDroppedExp(0);
+        event.setShouldDropExperience(false);
+    }
 
-        Grave grave;
-        try {
-            grave = new Grave(location, player, drops, xp, System.currentTimeMillis(), orderSnapshot);
-            SpawnedGraves.addGrave(grave);
-        } catch (Exception ex) {
-            CloverLogger.error("failed to create a grave for {}; restoring captured items and xp", player.getName(), ex);
-            event.getDrops().clear();
-            event.getDrops().addAll(originalDrops);
-            if (originalInventory != null) player.getInventory().setContents(originalInventory);
-            if (storeXP) {
-                restoreExperienceEvent(
-                        event,
-                        originalDroppedExp,
-                        originalShouldDropExperience,
-                        originalKeepLevel,
-                        originalNewExp,
-                        originalNewLevel,
-                        originalNewTotalExp
-                );
-            }
+    private void finishDeath(PlayerDeathEvent event) {
+        PendingDeath death = pending.remove(event);
+        if (death == null) return;
+        Grave grave = death.grave();
+        if (event.isCancelled()) {
+            grave.despawnVisuals();
             return;
         }
-
-        if (xpCaptured) captureExperience(player);
-
-        try {
-            SaveGraves.saveNow(grave);
-        } catch (Exception ex) {
-            CloverLogger.error("failed to save a newly created grave for {}; it remains active and will be retried", player.getName(), ex);
+        Player player = event.getEntity();
+        if (event.getKeepInventory()) {
+            if (death.retained() != null) player.getInventory().setContents(death.retained());
+            else grave.contents().drainItems();
         }
-
-        try {
-            Bukkit.getPluginManager().callEvent(new GraveSpawnEvent(player, grave));
-        } catch (Exception ex) {
-            CloverLogger.error("a GraveSpawnEvent listener failed for {}", player.getName(), ex);
+        if (event.getKeepLevel()) grave.contents().takeXP();
+        if (grave.contents().isEmpty()) {
+            grave.despawnVisuals();
+            return;
         }
-
-        if (debug) CloverLogger.info("[{}] grave created", player.getName());
+        SpawnedGraves.addGrave(grave);
+        SaveGraves.saveNow(grave);
+        if (LANG.getBoolean("death-message.enabled", false)) {
+            Location location = grave.getLocation();
+            MESSAGEUTILS.sendLang(player, "death-message.message", Map.of(
+                    "%world%", LocationUtils.getWorldName(location.getWorld()),
+                    "%x%", String.valueOf(location.getBlockX()),
+                    "%y%", String.valueOf(location.getBlockY()),
+                    "%z%", String.valueOf(location.getBlockZ())
+            ));
+        }
+        Bukkit.getPluginManager().callEvent(new GraveSpawnEvent(player, grave));
+        if (AxGraves.isDebugMode()) CloverLogger.info("[{}] grave created", player.getName());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onRespawn(@NotNull PlayerRespawnEvent event) {
-        UUID playerId = event.getPlayer().getUniqueId();
-        scheduleExperienceReset(playerId, 1L, false);
-        scheduleExperienceReset(playerId, 3L, false);
-        scheduleExperienceReset(playerId, 5L, true);
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onPostRespawn(@NotNull PlayerPostRespawnEvent event) {
-        resetExperienceAndRelease(event.getPlayer());
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onJoin(@NotNull PlayerJoinEvent event) {
-        UUID playerId = event.getPlayer().getUniqueId();
-        scheduleExperienceReset(playerId, 1L, false);
-        scheduleExperienceReset(playerId, 3L, true);
-    }
-
-    public static void releasePendingExperienceReset(@NotNull Player player) {
-        PENDING_EXPERIENCE_RESET.remove(player.getUniqueId());
-    }
-
-    private static void captureExperience(@NotNull Player player) {
-        PENDING_EXPERIENCE_RESET.add(player.getUniqueId());
-        resetExperience(player);
-    }
-
-    private static void scheduleExperienceReset(@NotNull UUID playerId, long delay, boolean release) {
-        if (!PENDING_EXPERIENCE_RESET.contains(playerId)) return;
-        Bukkit.getScheduler().runTaskLater(AxGraves.getInstance(), () -> {
-            if (!PENDING_EXPERIENCE_RESET.contains(playerId)) return;
-            Player player = Bukkit.getPlayer(playerId);
-            if (player == null) return;
-            resetExperience(player);
-            if (release) PENDING_EXPERIENCE_RESET.remove(playerId);
-        }, delay);
-    }
-
-    private static void resetExperienceAndRelease(@NotNull Player player) {
-        if (!PENDING_EXPERIENCE_RESET.remove(player.getUniqueId())) return;
-        resetExperience(player);
-    }
-
-    private static void resetExperience(@NotNull Player player) {
-        player.setTotalExperience(0);
-        player.setLevel(0);
-        player.setExp(0f);
-    }
-
-    private static void restoreExperienceEvent(
-            PlayerDeathEvent event,
-            int droppedExp,
-            boolean shouldDropExperience,
-            boolean keepLevel,
-            int newExp,
-            int newLevel,
-            int newTotalExp
-    ) {
-        event.setDroppedExp(droppedExp);
-        event.setShouldDropExperience(shouldDropExperience);
-        event.setKeepLevel(keepLevel);
-        event.setNewExp(newExp);
-        event.setNewLevel(newLevel);
-        event.setNewTotalExp(newTotalExp);
+    private static boolean canCapture(ItemStack item, int count) {
+        return count < InventoryUtils.MAX_SLOTS && item != null && !item.isEmpty() && !BlacklistUtils.isBlacklisted(item);
     }
 
     private static void relocateIfUnsafe(Location location, Player player, boolean debug) {

@@ -29,6 +29,7 @@ public enum List {
                 : SpawnedGraves.getGraves();
 
         for (Grave grave : graves) {
+            if (!grave.isActive()) continue;
             Location location = grave.getLocation();
             long remaining = despawnTime != -1
                     ? Math.max(0L, despawnTime * 1_000L - (System.currentTimeMillis() - grave.getSpawned()))
@@ -49,8 +50,11 @@ public enum List {
 
             String command = String.format(Locale.ROOT, "/clovergraves tp %s %.4f %.4f %.4f",
                     location.getWorld().getName(), location.getX(), location.getY(), location.getZ());
-            Component line = TextFormatter.format(TextFormatter.replace(LANG.getFirstLine("grave-list.grave", ""), replacements))
-                    .clickEvent(ClickEvent.runCommand(command));
+            Component line = TextFormatter.format(LANG.getFirstLine("grave-list.grave", ""), replacements);
+            if (sender instanceof Player player && player.hasPermission("axgraves.tp")
+                    && (player.getUniqueId().equals(grave.ownerId()) || player.hasPermission("axgraves.tp.bypass"))) {
+                line = line.clickEvent(ClickEvent.runCommand(command));
+            }
             sender.sendMessage(line);
         }
 

@@ -3,20 +3,25 @@ package com.slyph.clovergraves.commands.subcommands;
 import com.slyph.clovergraves.grave.SpawnedGraves;
 import com.slyph.clovergraves.schedulers.CloverScheduler;
 import com.slyph.clovergraves.storage.GraveRecord;
-import com.slyph.clovergraves.storage.GraveStorage;
 import com.slyph.clovergraves.storage.ItemSerialization;
-import com.slyph.clovergraves.storage.JsonGraveStorage;
 import com.slyph.clovergraves.storage.LocationCodec;
+import com.slyph.clovergraves.storage.SqlGraveStorage;
+import com.slyph.clovergraves.utils.CloverLogger;
 import com.slyph.clovergraves.utils.TextFormatter;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
+import static com.slyph.clovergraves.AxGraves.EXECUTOR;
 import static com.slyph.clovergraves.AxGraves.MESSAGEUTILS;
 
 public enum History {
@@ -24,20 +29,39 @@ public enum History {
 
     private static final int DISPLAY_LIMIT = 20;
 
-    @SuppressWarnings("deprecation")
-    public void execute(CommandSender sender, String playerName) {
-        OfflinePlayer player = Bukkit.getOfflinePlayer(playerName);
-        String displayName = player.getName() != null ? player.getName() : playerName;
-        GraveStorage storage = SpawnedGraves.storage();
+    static Optional<UUID> cachedOwner(String name) {
+        if (name.isBlank() || name.length() > 64) return Optional.empty();
+        if (name.length() == 36) {
+            try {
+                UUID uuid = UUID.fromString(name);
+                return uuid.toString().equalsIgnoreCase(name) ? Optional.of(uuid) : Optional.empty();
+            } catch (IllegalArgumentException ex) {
+                return Optional.empty();
+            }
+        }
+        return Optional.ofNullable(Bukkit.getOfflinePlayerIfCached(name)).map(OfflinePlayer::getUniqueId);
+    }
 
-        if (storage == null || storage instanceof JsonGraveStorage) {
+    static boolean authorized(CommandSender sender, String permission) {
+        if (sender instanceof Player player && !player.isOnline()) return false;
+        if (sender.hasPermission(permission)) return true;
+        MESSAGEUTILS.sendLang(sender, "commands.no-permission");
+        return false;
+    }
+
+    public void execute(CommandSender sender, String playerName) {
+        if (!authorized(sender, "axgraves.history")) return;
+        if (!(SpawnedGraves.storage() instanceof SqlGraveStorage storage)) {
             MESSAGEUTILS.sendLang(sender, "restore.unsupported");
             return;
         }
-
-        CloverScheduler.get().runAsync(() -> {
-            List<GraveRecord> entries = storage.history(player.getUniqueId(), DISPLAY_LIMIT);
-            CloverScheduler.get().run(() -> render(sender, displayName, entries));
+        Optional<UUID> cached = cachedOwner(playerName);
+        EXECUTOR.execute(() -> {
+            List<GraveRecord> entries = cached.or(() -> storage.historyOwner(playerName))
+                    .map(owner -> storage.history(owner, DISPLAY_LIMIT)).orElseGet(List::of);
+            CloverScheduler.get().run(() -> {
+                if (authorized(sender, "axgraves.history")) render(sender, playerName, entries);
+            });
         });
     }
 
@@ -65,11 +89,13 @@ public enum History {
             for (ItemStack item : ItemSerialization.deserialize(entry.items())) {
                 if (item != null && !item.getType().isAir()) items++;
             }
-        } catch (Exception ignored) {
+        } catch (RuntimeException ex) {
+            CloverLogger.error("could not read items for history entry {}", entry.id(), ex);
+            items = -1;
         }
 
         long endedAt = entry.endedAt() != null ? entry.endedAt() : entry.createdAt();
-        String reason = entry.endReason() != null ? entry.endReason().name().toLowerCase() : "unknown";
+        String reason = entry.endReason() != null ? entry.endReason().name().toLowerCase(Locale.ROOT) : "unknown";
 
         return Map.of(
                 "%id%", String.valueOf(entry.id()),
@@ -77,7 +103,7 @@ public enum History {
                 "%x%", String.valueOf(x),
                 "%y%", String.valueOf(y),
                 "%z%", String.valueOf(z),
-                "%items%", String.valueOf(items),
+                "%items%", items < 0 ? "?" : String.valueOf(items),
                 "%xp%", String.valueOf(entry.storedXP()),
                 "%reason%", reason,
                 "%time%", TextFormatter.formatTime(System.currentTimeMillis() - endedAt)

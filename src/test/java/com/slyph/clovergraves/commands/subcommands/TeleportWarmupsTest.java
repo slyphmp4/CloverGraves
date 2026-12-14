@@ -31,4 +31,21 @@ class TeleportWarmupsTest {
         assertEquals(0, TeleportWarmups.get(player).origin().getX());
         TeleportWarmups.clear(player);
     }
+
+    @Test
+    void confirmationIsBoundToOneDestinationPriceAndAttempt() {
+        UUID player = UUID.randomUUID();
+        Location target = new Location(null, 1, 64, 2);
+        TeleportConfirmations.markConfirmable(player, target, 10, 15);
+        assertFalse(TeleportConfirmations.consumeIfConfirmed(player, target, 11));
+        assertFalse(TeleportConfirmations.consumeIfConfirmed(player, target, 10));
+        TeleportConfirmations.markConfirmable(player, target, 10, 15);
+        target.setZ(5);
+        assertFalse(TeleportConfirmations.consumeIfConfirmed(player, target, 10));
+        TeleportConfirmations.markConfirmable(player, target, 10, 15);
+        assertTrue(TeleportConfirmations.consumeIfConfirmed(player, target.clone(), 10));
+        assertFalse(TeleportConfirmations.consumeIfConfirmed(player, target, 10));
+        TeleportConfirmations.markConfirmable(player, target, 10, 0);
+        assertFalse(TeleportConfirmations.consumeIfConfirmed(player, target, 10));
+    }
 }

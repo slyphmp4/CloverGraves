@@ -120,4 +120,27 @@ class StorageMigrationTest {
         assertTrue(target.loadAll().isEmpty());
         assertFalse(new File(dataFolder, "data.json.migrated").exists());
     }
+
+    @Test
+    void staleJsonCannotResurrectLootedGravesWhenLiveTableIsEmpty() throws Exception {
+        UUID owner = UUID.randomUUID();
+        long id = target.save(new GraveRecord(-1, owner, "Steve", "world;0;64;0;0;0",
+                new byte[]{1}, 1, 17, 100, null, null));
+        target.remove(id, EndReason.LOOTED);
+        writeLegacyDataJson(owner);
+        StorageMigration.migrateIfNeeded(dataFolder, target);
+        assertTrue(target.loadAll().isEmpty());
+        assertTrue(new File(dataFolder, "data.json").exists());
+    }
+
+    @Test
+    void previousMigrationBackupIsNeverOverwritten() throws Exception {
+        var backup = new File(dataFolder, "data.json.migrated").toPath();
+        Files.writeString(backup, "previous backup");
+        writeLegacyDataJson(UUID.randomUUID());
+        StorageMigration.migrateIfNeeded(dataFolder, target);
+        assertTrue(target.loadAll().isEmpty());
+        assertEquals("previous backup", Files.readString(backup));
+        assertTrue(new File(dataFolder, "data.json").exists());
+    }
 }

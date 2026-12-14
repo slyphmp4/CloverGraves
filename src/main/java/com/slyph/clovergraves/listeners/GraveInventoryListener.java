@@ -2,10 +2,10 @@ package com.slyph.clovergraves.listeners;
 
 import com.slyph.clovergraves.grave.Grave;
 import com.slyph.clovergraves.grave.GraveInventoryHolder;
-import com.slyph.clovergraves.schedulers.CloverScheduler;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
@@ -20,42 +20,39 @@ public class GraveInventoryListener implements Listener {
     public void onClick(@NotNull InventoryClickEvent event) {
         Grave grave = graveOf(event.getView());
         if (grave == null) return;
-        if (!(event.getWhoClicked() instanceof Player player) || !grave.canLoot(player)) {
+        if (!(event.getWhoClicked() instanceof Player player) || !grave.canLoot(player)
+                || !grave.contents().isCurrentView(event.getView().getTopInventory())) {
             event.setCancelled(true);
             return;
         }
 
         int topSize = event.getView().getTopInventory().getSize();
         boolean clickedTop = event.getRawSlot() >= 0 && event.getRawSlot() < topSize;
-        InventoryAction action = event.getAction();
-
-        if (clickedTop && action == InventoryAction.CLONE_STACK) {
+        if (!allowed(clickedTop, event.getClick(), event.getAction())) {
             event.setCancelled(true);
             return;
         }
 
-        boolean deposits = clickedTop && switch (action) {
-            case PLACE_ALL, PLACE_ONE, PLACE_SOME, SWAP_WITH_CURSOR, HOTBAR_SWAP, HOTBAR_MOVE_AND_READD -> true;
+        if (clickedTop) grave.queueViewSync(player);
+    }
+
+    static boolean allowed(boolean top, ClickType click, InventoryAction action) {
+        if (click == ClickType.DOUBLE_CLICK || click == ClickType.NUMBER_KEY || click == ClickType.SWAP_OFFHAND
+                || click == ClickType.UNKNOWN || click == ClickType.MIDDLE || click == ClickType.CREATIVE) return false;
+        return switch (action) {
+            case PICKUP_ALL, PICKUP_SOME, PICKUP_HALF, PICKUP_ONE, DROP_ALL_SLOT, DROP_ONE_SLOT -> true;
+            case MOVE_TO_OTHER_INVENTORY -> top;
+            case NOTHING, PLACE_ALL, PLACE_SOME, PLACE_ONE, SWAP_WITH_CURSOR, DROP_ALL_CURSOR, DROP_ONE_CURSOR -> !top;
             default -> false;
         };
-        deposits |= !clickedTop && action == InventoryAction.MOVE_TO_OTHER_INVENTORY;
-
-        if (deposits) {
-            event.setCancelled(true);
-            return;
-        }
-
-        boolean canChangeTop = clickedTop || action == InventoryAction.COLLECT_TO_CURSOR;
-        if (!canChangeTop) return;
-
-        syncSoon(grave, player);
     }
 
     @EventHandler(ignoreCancelled = true)
     public void onDrag(@NotNull InventoryDragEvent event) {
         Grave grave = graveOf(event.getView());
         if (grave == null) return;
-        if (!(event.getWhoClicked() instanceof Player player) || !grave.canLoot(player)) {
+        if (!(event.getWhoClicked() instanceof Player player) || !grave.canLoot(player)
+                || !grave.contents().isCurrentView(event.getView().getTopInventory())) {
             event.setCancelled(true);
             return;
         }
@@ -71,13 +68,9 @@ public class GraveInventoryListener implements Listener {
         Grave grave = graveOf(event.getView());
         if (grave == null) return;
 
-        Player looter = event.getPlayer() instanceof Player player ? player : null;
-        grave.syncFromView(looter);
+        if (!grave.contents().isCurrentView(event.getView().getTopInventory())) return;
+        grave.syncFromView(null);
         grave.contents().closeViewIfEmpty();
-    }
-
-    private void syncSoon(@NotNull Grave grave, @Nullable Player looter) {
-        CloverScheduler.get().runLaterAt(grave.getLocation(), task -> grave.syncFromView(looter), 1L);
     }
 
     @Nullable

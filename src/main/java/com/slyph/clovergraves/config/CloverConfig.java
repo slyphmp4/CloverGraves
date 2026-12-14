@@ -2,12 +2,14 @@ package com.slyph.clovergraves.config;
 
 import com.slyph.clovergraves.utils.CloverLogger;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
@@ -52,7 +54,7 @@ public final class CloverConfig {
 
             configuration = loaded;
             return true;
-        } catch (Exception ex) {
+        } catch (IOException | InvalidConfigurationException | RuntimeException ex) {
             CloverLogger.error("failed to load {}", resourceName, ex);
             return false;
         }
@@ -60,22 +62,24 @@ public final class CloverConfig {
 
     public boolean getBoolean(@NotNull String path, boolean def) {
         Object value = configuration.get(path);
-        return value == null ? def : configuration.getBoolean(path);
+        return value instanceof Boolean flag ? flag : def;
     }
 
     public int getInt(@NotNull String path, int def) {
         Object value = configuration.get(path);
-        return value == null ? def : configuration.getInt(path);
+        if (!(value instanceof Number number)) return def;
+        double n = number.doubleValue();
+        return n >= Integer.MIN_VALUE && n <= Integer.MAX_VALUE && n == Math.rint(n) ? (int) n : def;
     }
 
     public float getFloat(@NotNull String path, float def) {
         Object value = configuration.get(path);
-        return value == null ? def : (float) configuration.getDouble(path);
+        return value instanceof Number number && Float.isFinite(number.floatValue()) ? number.floatValue() : def;
     }
 
     public double getDouble(@NotNull String path, double def) {
         Object value = configuration.get(path);
-        return value == null ? def : configuration.getDouble(path);
+        return value instanceof Number number && Double.isFinite(number.doubleValue()) ? number.doubleValue() : def;
     }
 
     @Nullable

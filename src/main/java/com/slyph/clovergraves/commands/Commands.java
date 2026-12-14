@@ -60,7 +60,9 @@ public final class Commands implements CommandExecutor, TabCompleter {
                     return true;
                 }
                 try {
-                    Restore.INSTANCE.execute(sender, args[1], Long.parseLong(args[2]));
+                    long id = Long.parseLong(args[2]);
+                    if (id <= 0) throw new NumberFormatException("Invalid history ID");
+                    Restore.INSTANCE.execute(sender, args[1], id);
                 } catch (NumberFormatException ex) {
                     MESSAGEUTILS.sendLang(sender, "commands.invalid-value", java.util.Map.of("%value%", args[2]));
                 }
@@ -97,8 +99,10 @@ public final class Commands implements CommandExecutor, TabCompleter {
             double x = Double.parseDouble(args[offset + 1]);
             double y = Double.parseDouble(args[offset + 2]);
             double z = Double.parseDouble(args[offset + 3]);
-            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
-                throw new NumberFormatException("Non-finite coordinates");
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+                    || Math.abs(x) > 30_000_000 || Math.abs(z) > 30_000_000
+                    || y < world.getMinHeight() || y >= world.getMaxHeight()) {
+                throw new NumberFormatException("Invalid coordinates");
             }
             Teleport.INSTANCE.execute(player, world, x, y, z);
         } catch (NumberFormatException ex) {
@@ -116,13 +120,16 @@ public final class Commands implements CommandExecutor, TabCompleter {
     @Nullable
     public java.util.List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command,
                                                  @NotNull String alias, @NotNull String[] args) {
+        if (args.length == 0) return java.util.List.of();
         if (args.length == 1) {
             java.util.List<String> choices = new ArrayList<>();
             addIfAllowed(choices, sender, "help", "axgraves.help");
             addIfAllowed(choices, sender, "reload", "axgraves.reload");
             addIfAllowed(choices, sender, "list", "axgraves.list");
-            addIfAllowed(choices, sender, "tp", "axgraves.tp");
-            addIfAllowed(choices, sender, "grave", "axgraves.tp");
+            if (sender instanceof Player) {
+                addIfAllowed(choices, sender, "tp", "axgraves.tp");
+                addIfAllowed(choices, sender, "grave", "axgraves.tp");
+            }
             addIfAllowed(choices, sender, "history", "axgraves.history");
             addIfAllowed(choices, sender, "restore", "axgraves.restore");
             return filter(choices, args[0]);
@@ -130,19 +137,21 @@ public final class Commands implements CommandExecutor, TabCompleter {
 
         String first = args[0].toLowerCase(Locale.ROOT);
         if (args.length == 2) {
-            if (first.equals("grave") && sender.hasPermission("axgraves.tp")) return filter(java.util.List.of("tp"), args[1]);
+            if (first.equals("grave") && sender instanceof Player && sender.hasPermission("axgraves.tp")) return filter(java.util.List.of("tp"), args[1]);
             if ((first.equals("history") && sender.hasPermission("axgraves.history"))
                     || (first.equals("restore") && sender.hasPermission("axgraves.restore"))) {
-                java.util.List<String> players = Bukkit.getOnlinePlayers().stream().map(Player::getName).sorted().toList();
+                java.util.List<String> players = Bukkit.getOnlinePlayers().stream()
+                        .filter(target -> !(sender instanceof Player viewer) || viewer.canSee(target))
+                        .map(Player::getName).sorted().toList();
                 return filter(players, args[1]);
-            }
-            if (first.equals("tp") && sender.hasPermission("axgraves.tp.bypass")) {
-                return filter(Bukkit.getWorlds().stream().map(World::getName).toList(), args[1]);
             }
         }
 
-        if (first.equals("tp") && sender.hasPermission("axgraves.tp.bypass") && sender instanceof Player player) {
-            int coordinateIndex = args.length - 2;
+        int offset = first.equals("tp") ? 1 : first.equals("grave") && args[1].equalsIgnoreCase("tp") ? 2 : -1;
+        if (offset > 0 && sender instanceof Player player && sender.hasPermission("axgraves.tp")
+                && sender.hasPermission("axgraves.tp.bypass")) {
+            int coordinateIndex = args.length - offset - 1;
+            if (coordinateIndex == 0) return filter(Bukkit.getWorlds().stream().map(World::getName).toList(), args[offset]);
             if (coordinateIndex >= 1 && coordinateIndex <= 3) {
                 double value = switch (coordinateIndex) {
                     case 1 -> player.getLocation().getX();

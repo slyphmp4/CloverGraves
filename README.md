@@ -7,7 +7,7 @@
 [![Build](https://github.com/slyphmp4/CloverGraves/actions/workflows/build.yml/badge.svg?branch=rewrite)](https://github.com/slyphmp4/CloverGraves/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/slyphmp4/CloverGraves?style=flat-square)](https://github.com/slyphmp4/CloverGraves/releases)
 [![Java](https://img.shields.io/badge/Java-25-555?style=flat-square)](https://openjdk.org/)
-[![Paper](https://img.shields.io/badge/Paper-26.3-555?style=flat-square)](https://papermc.io/)
+[![Paper](https://img.shields.io/badge/Paper-26.4-555?style=flat-square)](https://papermc.io/)
 [![License](https://img.shields.io/badge/license-MIT-555?style=flat-square)](LICENSE)
 
 [Releases](https://github.com/slyphmp4/CloverGraves/releases) · [Builds](https://github.com/slyphmp4/CloverGraves/actions) · [Issues](https://github.com/slyphmp4/CloverGraves/issues)
@@ -22,7 +22,7 @@ CloverGraves keeps a death recoverable without turning it into a permanent keep-
 
 When a player dies, configured inventory contents and experience are captured into a persistent grave. The grave is represented by a protected player-head marker and a native `TextDisplay` hologram, can survive server restarts, and disappears once its contents are recovered or its lifetime expires.
 
-The project is designed around Paper 26.3 and Cardboard compatibility without runtime NMS, CraftBukkit internals or an AxAPI dependency.
+The project is designed around Paper 26.4 and Cardboard compatibility without runtime NMS, CraftBukkit internals or an AxAPI dependency.
 
 ### At a glance
 
@@ -44,14 +44,14 @@ The project is designed around Paper 26.3 and Cardboard compatibility without ru
 
 | Component | Version / notes |
 | --- | --- |
-| Minecraft / Paper build target | **26.3** |
+| Minecraft / Paper build target | **26.4** |
 | Java | **25** |
-| Paper API build | `26.3.build.257-stable` |
-| Bukkit `api-version` | `26.3` |
+| Paper API build | `26.4.build.70-alpha` |
+| Bukkit `api-version` | `26.4` |
 | PlaceholderAPI | Optional, built against **2.12.3** |
 | Vault | Optional, used for teleport costs |
 
-CloverGraves targets Minecraft/Paper/Cardboard 26.3. The plugin does not lower `api-version` to claim unsupported backwards compatibility.
+The 26.4 port pins Paper build 70, an alpha build. The Cardboard test uses [Cardboard 26.4.0](https://github.com/slyphmp4/Cardboard/releases/tag/v26.4.0), Fabric Loader 0.20.1 and Fabric API 0.169.3+26.4.
 
 The CI pipeline also includes Cardboard-oriented compatibility checks for the modern runtime features CloverGraves uses, including `TextDisplay` behavior and the real grave inventory opening path.
 
@@ -59,13 +59,17 @@ The CI pipeline also includes Cardboard-oriented compatibility checks for the mo
 
 ## Installation
 
-1. Download the `CloverGraves-2.2.0.jar` from [Releases](https://github.com/slyphmp4/CloverGraves/releases/tag/v2.2.0), or build the `rewrite` branch with `./gradlew clean build`.
+1. Obtain `CloverGraves-2.3.0.jar` from a successful [26.4 build](https://github.com/slyphmp4/CloverGraves/actions) or run `./gradlew clean build` on this revision.
 2. Put the JAR into the server's `plugins/` directory.
 3. Start the server once to generate `config.yml` and `messages.yml`.
 4. Review grave lifetime, storage, protection and teleport settings.
 5. Restart the server normally after replacing the plugin JAR.
 
-A full restart is preferred over Bukkit's global `/reload`, particularly on compatibility layers such as Cardboard.
+### Upgrading from 2.2.0 on Minecraft 26.3
+
+Stop the server and back up the entire `plugins/CloverGraves` directory and any external database. Replace the old JAR and restart. Keep your existing configuration and permission nodes. The bundled defaults supply missing message keys. Check the console for `Grave storage ready` and compare the loaded count with the saved count.
+
+CloverGraves reads 2.2.0 item data through a restricted legacy reader and writes native item bytes when a grave changes. Unsupported records stay in storage and are reported in the log. To roll back, restore the data backup alongside the old plugin and server. During storage initialization, deaths follow the normal server drop rules.
 
 ---
 
@@ -177,7 +181,7 @@ grave-item-order:
   - "OFFHAND"
 ```
 
-Armor can be auto-equipped again during collection, and individual items can be excluded through the blacklist configuration.
+Armor can be auto-equipped during collection. Blacklisted items and stacks beyond slot 54 stay in the ordinary death drops. When overriding keepInventory, excluded items stay in the player inventory. A normal right-click collects experience from XP-only graves.
 
 `override-keep-inventory` is disabled by default, so server/world keep-inventory behavior is not silently overridden unless explicitly requested.
 
@@ -194,7 +198,7 @@ The main command is `/clovergraves`.
 | `/clovergraves reload` | Reload configuration |
 | `/clovergraves list` | List accessible active graves |
 | `/clovergraves tp` | Teleport to the most recent accessible grave |
-| `/clovergraves tp <world> <x> <y> <z>` | Teleport to a grave location; bypass permission can allow arbitrary coordinates |
+| `/clovergraves tp <world> <x> <y> <z>` | Teleport to a grave location. Arbitrary coordinates require the bypass permission |
 | `/clovergraves history <player>` | View stored grave history |
 | `/clovergraves restore <player> <id>` | Restore a grave from history |
 
@@ -252,7 +256,7 @@ teleport:
   confirmation-timeout-seconds: 15
 ```
 
-If a positive `cost` is configured and Vault is available with an economy provider, the teleport can charge the player. With a zero cost, Vault is not required for ordinary grave operation.
+A positive `cost` requires Vault and an active economy provider. If either is missing, the teleport is blocked. A confirmation applies once to the same destination and price. Permissions and grave access are checked again after the warmup. Free teleports work without Vault.
 
 ---
 
@@ -267,7 +271,9 @@ history:
   keep-days: 14
 ```
 
-Staff with the appropriate permissions can inspect this history and restore a selected record. This is useful for support cases without turning the active-grave database into an indefinite archive.
+History and restore require H2, SQLite or MySQL. Staff can supply a player name or UUID. Use the UUID when a name belongs to multiple offline players.
+
+Restoring creates a live grave and marks the history row in a single transaction. Looted and empty entries are ineligible. Starting with 2.3.0, history keeps only items that were never collected or dropped into the world. With the default `drop-items: true`, an expired grave drops its contents, leaving an audit entry only. With `drop-items: false`, the unclaimed items remain available for staff recovery. Experience dropped into the world is excluded. For older entries, verify the original drop policy before restoring.
 
 ---
 
@@ -295,7 +301,7 @@ Supported persistent backends include:
 
 MySQL connection-pool settings are configurable under `storage.mysql.pool`.
 
-CloverGraves also contains migration support for compatible legacy grave data so storage modernization does not require discarding existing records.
+Automatic legacy JSON import runs only when both SQL tables are empty and no `data.json.migrated` backup exists. If either check fails, the plugin leaves `data.json` in place and logs a warning. Check the records manually before switching backends again.
 
 ---
 
@@ -372,7 +378,7 @@ plugins/CloverGraves/
 
 ## Building from source
 
-CloverGraves uses Gradle Kotlin DSL, Java 25 and Shadow.
+CloverGraves uses Gradle 9.9.4 with Kotlin DSL, Java 25 and Shadow.
 
 ```bash
 git clone https://github.com/slyphmp4/CloverGraves.git
@@ -399,7 +405,7 @@ CloverGraves avoids runtime NMS and CraftBukkit internals. Modern holograms use 
 
 The build workflow performs source/JAR checks and runtime-oriented compatibility validation before publishing artifacts.
 
-The CI runtime smoke test uses Cardboard's own Gradle `runServer` environment. Before production rollout, verify a standalone Cardboard distribution includes its required runtime libraries; a missing upstream `geantyref` dependency can prevent Cardboard itself from starting. Make a backup of existing grave data before upgrading.
+The CI smoke tests verify SHA-256 checksums for server downloads and launch Paper and Cardboard in separate temporary worlds. Both servers must complete startup, pass the item metadata, inventory, marker and TextDisplay checks, and disable the plugin cleanly.
 
 For Cardboard-specific bug reports, include the CloverGraves version, Cardboard build or commit and the relevant server log.
 

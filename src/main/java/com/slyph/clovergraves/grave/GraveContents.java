@@ -3,6 +3,8 @@ package com.slyph.clovergraves.grave;
 import com.slyph.clovergraves.schedulers.CloverScheduler;
 import com.slyph.clovergraves.storage.ItemSerialization;
 import com.slyph.clovergraves.utils.CloverLogger;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.inventory.Inventory;
@@ -15,7 +17,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public final class GraveContents {
     private final Location location;
-    private final String title;
+    private final Component title;
     private ItemStack[] items;
     private int storedXP;
     private Inventory view;
@@ -23,6 +25,10 @@ public final class GraveContents {
     private volatile GraveSnapshot snapshot = GraveSnapshot.INITIAL;
 
     public GraveContents(@NotNull Location location, @NotNull String title, @NotNull List<ItemStack> items, int storedXP) {
+        this(location, LegacyComponentSerializer.legacySection().deserialize(title), items, storedXP);
+    }
+
+    public GraveContents(@NotNull Location location, @NotNull Component title, @NotNull List<ItemStack> items, int storedXP) {
         this.location = location;
         this.title = title;
         this.items = items.toArray(new ItemStack[0]);
@@ -36,7 +42,6 @@ public final class GraveContents {
     }
 
     @NotNull
-    @SuppressWarnings("deprecation")
     public Inventory openFor(@NotNull GraveInventoryHolder holder, int rows) {
         assertOwned();
         if (view == null) {
@@ -44,7 +49,7 @@ public final class GraveContents {
             if (created == null) {
                 throw new IllegalStateException("Bukkit.createInventory returned null for grave inventory");
             }
-            created.setContents(items);
+            created.setContents(copyItems(items));
             holder.bind(created);
             view = created;
         }
@@ -54,6 +59,10 @@ public final class GraveContents {
     @Nullable
     public Inventory viewIfOpen() {
         return view;
+    }
+
+    public boolean isCurrentView(@NotNull Inventory inventory) {
+        return view != null && inventory.getHolder() == view.getHolder();
     }
 
     public boolean syncFromView() {
@@ -86,7 +95,7 @@ public final class GraveContents {
         if (sameContents(items, newItems)) return false;
 
         items = copyItems(newItems);
-        if (view != null) view.setContents(items);
+        if (view != null) view.setContents(copyItems(items));
         markChanged();
         return true;
     }

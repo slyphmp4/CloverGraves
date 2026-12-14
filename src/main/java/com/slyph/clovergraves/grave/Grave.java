@@ -6,11 +6,11 @@ import com.slyph.clovergraves.config.GraveSettings;
 import com.slyph.clovergraves.config.HologramSettings;
 import com.slyph.clovergraves.grave.hologram.GraveHologram;
 import com.slyph.clovergraves.grave.hologram.TextDisplayGraveHologram;
-import com.slyph.clovergraves.listeners.DeathListener;
 import com.slyph.clovergraves.schedulers.CloverScheduler;
+import com.slyph.clovergraves.schedulers.SaveGraves;
 import com.slyph.clovergraves.storage.EndReason;
+import com.slyph.clovergraves.storage.ItemSerialization;
 import com.slyph.clovergraves.storage.LocationCodec;
-import com.slyph.clovergraves.utils.BlacklistUtils;
 import com.slyph.clovergraves.utils.ExperienceUtils;
 import com.slyph.clovergraves.utils.InventoryOrderSnapshot;
 import com.slyph.clovergraves.utils.InventoryUtils;
@@ -64,7 +64,8 @@ public class Grave {
     private final String playerName;
     private final int rows;
     private final GraveContents contents;
-    private final GraveInventoryHolder holder;
+    private final UUID ownerId;
+    private Player pendingLooter;
     private final AtomicBoolean removed = new AtomicBoolean(false);
     private final Map<UUID, Long> lastProtectionNotice = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastInteractionAt = new ConcurrentHashMap<>();
@@ -80,15 +81,11 @@ public class Grave {
     public Grave(@NotNull Location loc, @NotNull OfflinePlayer offlinePlayer, @NotNull List<ItemStack> items,
                  int storedXP, long date, @NotNull InventoryOrderSnapshot orderSnapshot) {
         List<ItemStack> filtered = new ArrayList<>(items);
-        filtered.removeIf(it -> it == null || BlacklistUtils.isBlacklisted(it));
+        filtered.removeIf(it -> it == null || it.isEmpty());
         filtered.replaceAll(ItemStack::clone);
         filtered = InventoryUtils.reorderInventory(orderSnapshot, filtered);
 
-        List<ItemStack> overflow = List.of();
-        if (filtered.size() > InventoryUtils.MAX_SLOTS) {
-            overflow = new ArrayList<>(filtered.subList(InventoryUtils.MAX_SLOTS, filtered.size()));
-            filtered = new ArrayList<>(filtered.subList(0, InventoryUtils.MAX_SLOTS));
-        }
+        if (filtered.size() > InventoryUtils.MAX_SLOTS) throw new IllegalArgumentException("Too many grave items");
 
         location = LocationUtils.getCenterOf(loc, true, false);
         LocationUtils.clampLocation(location);
@@ -96,32 +93,18 @@ public class Grave {
         blockKey = BlockKey.of(location);
         chunkKey = ChunkKey.of(location);
         player = offlinePlayer;
+        ownerId = offlinePlayer.getUniqueId();
         playerName = offlinePlayer.getName() == null ? LANG.getString("unknown-player", "???") : offlinePlayer.getName();
         spawned = date;
         rows = InventoryUtils.getRequiredRows(filtered.size());
-        String title = TextFormatter.formatToString(LANG.getString("gui-name", "&0%player%'s Grave").replace("%player%", playerName));
+        Component title = TextFormatter.format(LANG.getString("gui-name", "&0%player%'s Grave"), Map.of("%player%", playerName));
         contents = new GraveContents(location, title, filtered, storedXP);
-        holder = new GraveInventoryHolder(this);
-
-        Player onlinePlayer = offlinePlayer.getPlayer();
-        if (onlinePlayer != null && LANG.getBoolean("death-message.enabled", false)) {
-            MESSAGEUTILS.sendLang(onlinePlayer, "death-message.message", Map.of(
-                    "%world%", LocationUtils.getWorldName(location.getWorld()),
-                    "%x%", String.valueOf(location.getBlockX()),
-                    "%y%", String.valueOf(location.getBlockY()),
-                    "%z%", String.valueOf(location.getBlockZ())
-            ));
-        }
-
         contents.refreshSnapshot();
         try {
             spawnVisuals();
         } catch (RuntimeException ex) {
             despawnVisuals();
             throw ex;
-        }
-        if (!overflow.isEmpty() && isChunkLoaded()) {
-            for (ItemStack item : overflow) location.getWorld().dropItem(location.clone(), item);
         }
     }
 
@@ -146,7 +129,10 @@ public class Grave {
     public void spawnVisuals() {
         if (removed.get() || !isChunkLoaded()) return;
 
-        if (entity == null || entity.isDead()) spawnMarker();
+        if (entity == null || entity.isDead()) {
+            SpawnedGraves.unbindEntity(this);
+            spawnMarker();
+        }
         if (hologram == null || !hologram.isValid()) updateHologram();
     }
 
@@ -173,7 +159,6 @@ public class Grave {
                 : LocationUtils.getNearestDirection(location.getYaw());
         created.setRotation(yaw, 0f);
 
-        entity = created;
         SpawnedGraves.bindEntity(this);
     }
 
@@ -213,7 +198,7 @@ public class Grave {
         for (HumanEntity viewer : new ArrayList<>(view.getViewers())) {
             boolean tooFar = !Objects.equals(viewer.getWorld(), location.getWorld())
                     || viewer.getLocation().distanceSquared(location) > settings.interactRadiusSquared();
-            if (tooFar) closeFor(viewer);
+            if (tooFar || !(viewer instanceof Player player) || !canLoot(player)) closeFor(viewer);
         }
     }
 
@@ -223,14 +208,14 @@ public class Grave {
     }
 
     private void performInteraction(@NotNull Player opener, boolean instantPickupRequested) {
-        if (removed.get()) return;
+        if (!isActive() || opener.getGameMode() == GameMode.SPECTATOR) return;
         if (!acceptInteraction(opener)) return;
 
         GraveSettings settings = GraveSettings.current();
         if (!opener.getWorld().equals(location.getWorld())) return;
         if (opener.getLocation().distanceSquared(location) > settings.interactRadiusSquared()) return;
 
-        boolean isOwner = opener.getUniqueId().equals(player.getUniqueId());
+        boolean isOwner = opener.getUniqueId().equals(ownerId);
         boolean adminBypass = opener.hasPermission("axgraves.admin");
 
         if (settings.interactOnlyOwn() && !isOwner && !adminBypass) {
@@ -245,10 +230,10 @@ public class Grave {
 
         GraveInteractEvent interactEvent = new GraveInteractEvent(opener, this);
         Bukkit.getPluginManager().callEvent(interactEvent);
-        if (interactEvent.isCancelled()) return;
+        if (interactEvent.isCancelled() || !canLoot(opener)) return;
+        settings = GraveSettings.current();
 
         if (instantPickupRequested) {
-            if (opener.getGameMode() == GameMode.SPECTATOR) return;
             if (!settings.enableInstantPickup()) return;
             if (settings.instantPickupOnlyOwn() && !isOwner) return;
             instantPickup(opener, settings);
@@ -257,19 +242,25 @@ public class Grave {
 
         GraveOpenEvent openEvent = new GraveOpenEvent(opener, this);
         Bukkit.getPluginManager().callEvent(openEvent);
-        if (openEvent.isCancelled()) return;
+        if (openEvent.isCancelled() || !canLoot(opener)) return;
 
-        opener.openInventory(contents.openFor(holder, rows));
-        GraveLifecycleService.get().markViewOpen(this);
+        syncFromView(null);
+        if (removed.get()) return;
+        if (contents.countItems() == 0) {
+            transferXP(opener);
+            remove(EndReason.LOOTED);
+            return;
+        }
+        opener.openInventory(getGui());
     }
 
     public boolean canLoot(@NotNull Player viewer) {
-        if (removed.get() || viewer.getGameMode() == GameMode.SPECTATOR) return false;
+        if (!isActive() || !viewer.isOnline() || viewer.isDead() || viewer.getGameMode() == GameMode.SPECTATOR) return false;
         GraveSettings settings = GraveSettings.current();
         if (!viewer.getWorld().equals(location.getWorld())) return false;
         if (viewer.getLocation().distanceSquared(location) > settings.interactRadiusSquared()) return false;
 
-        boolean owner = viewer.getUniqueId().equals(player.getUniqueId());
+        boolean owner = viewer.getUniqueId().equals(ownerId);
         boolean administrator = viewer.hasPermission("axgraves.admin");
         if (settings.interactOnlyOwn() && !owner && !administrator) return false;
 
@@ -301,80 +292,93 @@ public class Grave {
     private void transferXP(@NotNull Player opener) {
         int xp = contents.takeXP();
         if (xp == 0) return;
-        DeathListener.releasePendingExperienceReset(opener);
         ExperienceUtils.changeExp(opener, xp);
     }
 
     private void instantPickup(@NotNull Player opener, @NotNull GraveSettings settings) {
-        syncFromView(opener);
-        if (removed.get()) return;
+        syncFromView(null);
+        if (!canLoot(opener)) return;
+        long before = snapshot().version();
         transferXP(opener);
 
         PlayerInventory inventory = opener.getInventory();
         ItemStack[] snapshot = contents.items().clone();
         boolean changed = false;
 
-        for (int i = 0; i < snapshot.length; i++) {
-            ItemStack stored = snapshot[i];
-            if (stored == null || stored.getType().isAir()) continue;
-            ItemStack item = stored.clone(); // addItem may mutate the argument's amount.
+        try {
+            for (int i = 0; i < snapshot.length; i++) {
+                ItemStack stored = snapshot[i];
+                if (stored == null || stored.getType().isAir()) continue;
+                ItemStack item = stored.clone(); // addItem may mutate the argument's amount.
 
-            if (settings.autoEquipArmor()) {
-                Material material = item.getType();
-                if (isSlotEmpty(inventory.getHelmet()) && Utils.isHelmet(material)) {
-                    inventory.setHelmet(item);
-                    snapshot[i] = null;
-                    changed = true;
-                    continue;
+                if (settings.autoEquipArmor()) {
+                    Material material = item.getType();
+                    if (isSlotEmpty(inventory.getHelmet()) && Utils.isHelmet(material)) {
+                        inventory.setHelmet(item);
+                        snapshot[i] = null;
+                        changed = true;
+                        continue;
+                    }
+                    if (isSlotEmpty(inventory.getChestplate()) && Utils.isChestplate(material)) {
+                        inventory.setChestplate(item);
+                        snapshot[i] = null;
+                        changed = true;
+                        continue;
+                    }
+                    if (isSlotEmpty(inventory.getLeggings()) && Utils.isLeggings(material)) {
+                        inventory.setLeggings(item);
+                        snapshot[i] = null;
+                        changed = true;
+                        continue;
+                    }
+                    if (isSlotEmpty(inventory.getBoots()) && Utils.isBoots(material)) {
+                        inventory.setBoots(item);
+                        snapshot[i] = null;
+                        changed = true;
+                        continue;
+                    }
                 }
-                if (isSlotEmpty(inventory.getChestplate()) && Utils.isChestplate(material)) {
-                    inventory.setChestplate(item);
-                    snapshot[i] = null;
-                    changed = true;
-                    continue;
-                }
-                if (isSlotEmpty(inventory.getLeggings()) && Utils.isLeggings(material)) {
-                    inventory.setLeggings(item);
-                    snapshot[i] = null;
-                    changed = true;
-                    continue;
-                }
-                if (isSlotEmpty(inventory.getBoots()) && Utils.isBoots(material)) {
-                    inventory.setBoots(item);
-                    snapshot[i] = null;
-                    changed = true;
-                    continue;
-                }
+
+                Map<Integer, ItemStack> leftover = inventory.addItem(item);
+                changed = true;
+                snapshot[i] = leftover.isEmpty() ? null : leftover.values().iterator().next();
             }
-
-            Map<Integer, ItemStack> leftover = inventory.addItem(item);
-            changed = true;
-            snapshot[i] = leftover.isEmpty() ? null : leftover.values().iterator().next();
+        } finally {
+            if (changed) contents.setItems(snapshot);
+            if (contents.snapshot().empty()) remove(EndReason.LOOTED);
+            else if (snapshot().version() != before) SaveGraves.saveNow(this);
         }
+        if (isActive()) updateHologramText(System.currentTimeMillis(), true);
+    }
 
-        if (changed) contents.setItems(snapshot);
-
-        if (contents.snapshot().empty()) {
-            remove(EndReason.LOOTED);
-            return;
-        }
-        updateHologramText(System.currentTimeMillis(), true);
+    public void queueViewSync(@NotNull Player looter) {
+        Inventory view = contents.viewIfOpen();
+        if (!isActive() || view == null || view.isEmpty()) return;
+        boolean queued = pendingLooter != null;
+        pendingLooter = looter;
+        if (queued) return;
+        CloverScheduler.get().runLaterAt(location, task -> syncFromView(null), 1L);
     }
 
     public void syncFromView(@Nullable Player looter) {
         if (removed.get()) return;
 
+        if (pendingLooter != null) {
+            looter = pendingLooter;
+            pendingLooter = null;
+        }
         int before = contents.countItems();
         boolean changed = contents.syncFromView();
         if (!changed) return;
 
         int after = contents.countItems();
-        if (looter != null && before > 0 && after == 0) transferXP(looter);
+        if (looter != null && before > 0 && after == 0 && canLoot(looter)) transferXP(looter);
 
         if (contents.snapshot().empty()) {
             remove(EndReason.LOOTED);
             return;
         }
+        SaveGraves.saveNow(this);
         updateHologramText(System.currentTimeMillis(), true);
     }
 
@@ -421,15 +425,11 @@ public class Grave {
             if (remaining > 0L) remaining = ((remaining + 999L) / 1_000L) * 1_000L;
         }
 
+        Map<String, String> values = Map.of(
+                "%player%", playerName, "%item%", String.valueOf(snapshot.itemCount()),
+                "%xp%", String.valueOf(snapshot.storedXP()), "%despawn-time%", TextFormatter.formatTime(remaining));
         List<Component> formatted = new ArrayList<>();
-        for (String line : LANG.getStringList("hologram")) {
-            String replaced = line
-                    .replace("%player%", playerName)
-                    .replace("%item%", String.valueOf(snapshot.itemCount()))
-                    .replace("%xp%", String.valueOf(snapshot.storedXP()))
-                    .replace("%despawn-time%", TextFormatter.formatTime(remaining));
-            formatted.add(TextFormatter.format(replaced));
-        }
+        for (String line : LANG.getStringList("hologram")) formatted.add(TextFormatter.format(line, values));
         return formatted;
     }
 
@@ -451,15 +451,20 @@ public class Grave {
                 if (pendingRemovalReason == null) pendingRemovalReason = reason;
                 return;
             }
-            synchronized (this) {
-                if (!removed.compareAndSet(false, true)) return;
-                removalReason = reason;
-            }
-
+            if (!removed.compareAndSet(false, true)) return;
+            removalReason = reason;
             pendingRemovalReason = null;
+            pendingLooter = null;
             SpawnedGraves.removeGrave(this, reason);
-            removeInventory();
-            despawnVisuals();
+            GraveSnapshot last = snapshot();
+            boolean retain = !GraveSettings.current().dropItems() && reason != EndReason.LOOTED && last.itemCount() > 0;
+            byte[] items = retain ? last.serializedItems() : ItemSerialization.serialize(new ItemStack[0]);
+            SaveGraves.removeNow(this, reason, new GraveSnapshot(last.version(), retain ? last.itemCount() : 0, 0, items, !retain));
+            try {
+                removeInventory();
+            } finally {
+                despawnVisuals();
+            }
         };
 
         if (CloverScheduler.get().isOwnedByCurrentRegion(location)) action.run();
@@ -474,6 +479,10 @@ public class Grave {
     @Nullable
     public EndReason removalReason() {
         return removalReason;
+    }
+
+    public boolean isActive() {
+        return !removed.get() && pendingRemovalReason == null;
     }
 
     public void removeInventory() {
@@ -503,7 +512,7 @@ public class Grave {
     }
 
     private void closeFor(@NotNull HumanEntity viewer) {
-        if (viewer.getOpenInventory().getTopInventory() == contents.viewIfOpen()) viewer.closeInventory();
+        if (contents.isCurrentView(viewer.getOpenInventory().getTopInventory())) viewer.closeInventory();
     }
 
     @NotNull
@@ -555,6 +564,10 @@ public class Grave {
         return location;
     }
 
+    public UUID ownerId() {
+        return ownerId;
+    }
+
     public OfflinePlayer getPlayer() {
         return player;
     }
@@ -566,7 +579,7 @@ public class Grave {
     @NotNull
     public Inventory getGui() {
         GraveLifecycleService.get().markViewOpen(this);
-        return contents.openFor(holder, rows);
+        return contents.openFor(new GraveInventoryHolder(this), rows);
     }
 
     public int getStoredXP() {

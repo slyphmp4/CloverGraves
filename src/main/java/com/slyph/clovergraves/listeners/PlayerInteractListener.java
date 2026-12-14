@@ -28,6 +28,7 @@ public class PlayerInteractListener implements Listener {
         if (event.getHand() != EquipmentSlot.HAND) return;
 
         Action action = event.getAction();
+        if (action == Action.RIGHT_CLICK_BLOCK && event.useInteractedBlock() == Event.Result.DENY) return;
         if (action == Action.LEFT_CLICK_BLOCK) {
             Grave grave = graveFromClickedBlock(event);
             if (grave == null) return;

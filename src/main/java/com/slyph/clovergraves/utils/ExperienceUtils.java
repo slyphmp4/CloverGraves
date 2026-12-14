@@ -7,7 +7,9 @@ public final class ExperienceUtils {
     // credit: https://gist.githubusercontent.com/Jikoo/30ec040443a4701b8980/raw/0745ca25a8aaaf749ba2f2164a809e998f6a37c4/Experience.java
 
     public static int getExp(@NotNull Player player) {
-        return getExpFromLevel(player.getLevel()) + Math.round(getExpToNext(player.getLevel()) * player.getExp());
+        int level = player.getLevel();
+        long base = getExpFromLevel(level);
+        return Math.clamp(base + Math.round(getExpToNext(level) * player.getExp()), 0, Integer.MAX_VALUE);
     }
 
     public static int getExpFromLevel(int level) {
@@ -23,11 +25,9 @@ public final class ExperienceUtils {
     public static double getLevelFromExp(long exp) {
         int level = getIntLevelFromExp(exp);
 
-        // Get remaining exp progressing towards next level. Cast to float for next bit of math.
-        float remainder = exp - (float) getExpFromLevel(level);
+        double remainder = exp - getExpFromLevel(level);
 
-        // Get level progress with float precision.
-        float progress = remainder / getExpToNext(level);
+        double progress = remainder / getExpToNext(level);
 
         // Slap both numbers together and call it a day. While it shouldn't be possible for progress
         // to be an invalid value (value < 0 || 1 <= value)
@@ -61,14 +61,11 @@ public final class ExperienceUtils {
     }
 
     public static void changeExp(Player player, int exp) {
-        exp += getExp(player);
-
-        if (exp < 0) {
-            exp = 0;
-        }
+        exp = Math.clamp((long) exp + getExp(player), 0, Integer.MAX_VALUE);
 
         double levelAndExp = getLevelFromExp(exp);
         int level = (int) levelAndExp;
+        player.setTotalExperience(exp);
         player.setLevel(level);
         player.setExp((float) (levelAndExp - level));
     }

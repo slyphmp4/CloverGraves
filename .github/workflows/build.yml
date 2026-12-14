@@ -40,121 +40,34 @@ jobs:
             exit 1
           fi
 
-      - name: Build and test
-        run: ./gradlew clean build --no-daemon
-
-      - name: Audit built jar
+      - name: Build and test with MySQL 8.4
         shell: bash
         run: |
           set -euo pipefail
-          JAR="$(find build/libs -maxdepth 1 -name 'CloverGraves-*.jar' ! -name '*-unshaded.jar' | head -n 1)"
-          test -n "$JAR"
-          JAR_CLASSES="$(mktemp)"
-          jar tf "$JAR" > "$JAR_CLASSES"
-          for REQUIRED in org/h2/Driver.class org/sqlite/JDBC.class com/mysql/cj/jdbc/Driver.class; do
-            if ! grep -Fxq "$REQUIRED" "$JAR_CLASSES"; then
-              echo "Missing required JDBC driver in shaded release jar: $REQUIRED"
-              exit 1
-            fi
-          done
-          rm -f "$JAR_CLASSES"
-          if jar tf "$JAR" | grep -E 'com/artillexstudios/axapi|org/bukkit/craftbukkit|net/minecraft'; then
-            echo 'Forbidden AxAPI/NMS/CraftBukkit classes found in release jar.'
-            exit 1
-          fi
-          if jar tf "$JAR" | grep -E 'ArmorStandGraveHologram|GraveHologramFactory'; then
-            echo 'Legacy hologram fallback classes found in release jar.'
-            exit 1
-          fi
-
-      - name: Build fixed slyph Cardboard 26.3
-        shell: bash
-        run: |
-          set -euo pipefail
-          CARDBOARD_SHA='944000d2a13f1decccb55817484567f9d0dcc230'
-          git clone --filter=blob:none --no-checkout https://github.com/slyphmp4/Cardboard.git cardboard-src
-          git -C cardboard-src fetch --depth 1 origin "$CARDBOARD_SHA"
-          git -C cardboard-src checkout --detach FETCH_HEAD
-          (
-            cd cardboard-src
-            ./gradlew clean build --no-daemon --stacktrace
-          )
-          CARDBOARD_JAR="$(find cardboard-src/build/libs -maxdepth 1 -name 'Cardboard-*.jar' | head -n 1)"
-          test -n "$CARDBOARD_JAR"
-          mkdir -p smoke/mods
-          cp "$CARDBOARD_JAR" smoke/mods/Cardboard.jar
-          cp cardboard-src/libs/iCommon-Fabric-26.2.jar smoke/mods/iCommon.jar
-
-      - name: Smoke test on slyph Cardboard 26.3 with TextDisplay
-        shell: bash
-        run: |
-          set -euo pipefail
-          JAR="$(find build/libs -maxdepth 1 -name 'CloverGraves-*.jar' ! -name '*-unshaded.jar' ! -name '*-plain.jar' -print -quit)"
-          test -n "$JAR"
-          mkdir -p cardboard-src/run/plugins
-          cp "$JAR" cardboard-src/run/plugins/CloverGraves.jar
-
-          printf 'eula=true\n' > cardboard-src/run/eula.txt
-          cat > cardboard-src/run/server.properties <<'PROPERTIES'
-          online-mode=false
-          server-ip=127.0.0.1
-          level-name=clovergraves-smoke
-          view-distance=3
-          simulation-distance=3
-          pause-when-empty-seconds=0
-          PROPERTIES
-
-          LOG="$GITHUB_WORKSPACE/clovergraves-cardboard-smoke.log"
-          PIPE="$GITHUB_WORKSPACE/clovergraves-cardboard-smoke-input"
-          rm -f "$PIPE"
-          mkfifo "$PIPE"
-          export JAVA_TOOL_OPTIONS="-Dclovergraves.compatTest=true"
-
-          (
-            cd cardboard-src
-            ./gradlew runServer --no-daemon < "$PIPE" > "$LOG" 2>&1
-          ) &
-          SERVER_PID=$!
-          exec 3>"$PIPE"
-          cleanup() {
-            if kill -0 "$SERVER_PID" 2>/dev/null; then
-              printf 'stop\n' >&3 || true
-              sleep 3
-              kill "$SERVER_PID" 2>/dev/null || true
-            fi
-            exec 3>&- || true
-            rm -f "$PIPE"
-          }
-          trap cleanup EXIT
-
-          PASS=0
-          for i in $(seq 1 240); do
-            if grep -q 'CLOVERGRAVES_CARDBOARD_26_3_SELFTEST_FAIL' "$LOG" 2>/dev/null; then
-              break
-            fi
-            if grep -Eq 'grave storage could not be loaded|Error occurred while (enabling|loading) CloverGraves|Could not load .*CloverGraves|Mixin apply failed|NoClassDefFoundError' "$LOG" 2>/dev/null; then
-              break
-            fi
-            if grep -q 'CLOVERGRAVES_CARDBOARD_26_3_SELFTEST_PASS' "$LOG" 2>/dev/null && grep -q 'Done (' "$LOG" 2>/dev/null; then
-              PASS=1
-              break
-            fi
-            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-              break
-            fi
+          export MYSQL_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$MYSQL_PASSWORD"
+          database="$(docker run --detach --rm --log-driver none -p 127.0.0.1::3306 \
+              -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_DATABASE=graves -e MYSQL_USER=clover \
+              -e MYSQL_PASSWORD mysql:8.4 --require-secure-transport=ON)"
+          trap 'docker stop "$database" >/dev/null' EXIT
+          for i in {1..90}; do
+            if docker exec "$database" mysqladmin ping --host=127.0.0.1 --silent; then break; fi
             sleep 1
           done
-          if [ "$PASS" -ne 1 ]; then
-            echo "Cardboard 26.3 CloverGraves runtime self-test did not pass."
-            tail -n 180 "$LOG" || true
-            exit 1
-          fi
-          printf 'stop\n' >&3
-          wait "$SERVER_PID"
-          grep -q 'Goodbye!' "$LOG"
-          trap - EXIT
-          exec 3>&-
-          rm -f "$PIPE"
+          docker exec "$database" mysqladmin ping --host=127.0.0.1 --silent
+          export CLOVERGRAVES_MYSQL_PORT="$(docker port "$database" 3306/tcp | cut -d: -f2)"
+          test -n "$CLOVERGRAVES_MYSQL_PORT"
+          ./gradlew clean build --no-daemon
+
+      - name: Test Paper 26.4 build 70
+        run: python3 .github/scripts/smoke.py paper
+
+      - name: Test Cardboard 26.4.0 on Fabric
+        run: python3 .github/scripts/smoke.py cardboard
+
+      - name: Show server logs on failure
+        if: failure()
+        run: tail -n 180 clovergraves-*.log || true
 
       - name: Upload CloverGraves jar
         uses: actions/upload-artifact@v7
@@ -166,7 +79,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/rewrite' && github.event.head_commit.message == 'Release CloverGraves 2.2.0'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/rewrite' && github.event.head_commit.message == 'Release CloverGraves 2.3.0'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -180,14 +93,14 @@ jobs:
           name: CloverGraves-${{ github.sha }}
           path: release
 
-      - name: Publish CloverGraves 2.2.0
+      - name: Publish CloverGraves 2.3.0
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG='v2.2.0'
-          TARGET='release/CloverGraves-2.2.0.jar'
+          TAG='v2.3.0'
+          TARGET='release/CloverGraves-2.3.0.jar'
           JAR="$(find release -maxdepth 1 -name 'CloverGraves-*.jar' ! -name '*-unshaded.jar' | head -n 1)"
           test -n "$JAR"
           if [ "$JAR" != "$TARGET" ]; then
@@ -196,36 +109,29 @@ jobs:
           sha256sum "$TARGET" | sed 's#release/##' > release/SHA256SUMS.txt
 
           cat > release-notes.md <<'NOTES'
-          CloverGraves 2.2.0 ports the plugin to Minecraft/Paper/Cardboard 26.3 and improves persistence and GUI safety.
+          CloverGraves 2.3.0 targets Minecraft 26.4 on Java 25.
 
           ### Changes
-          - Targets Paper API 26.3 build 257 stable, Java 25, Gradle 9.9.2 and JUnit 6.1.3.
-          - Revalidates grave ownership and protection on inventory actions.
-          - Stops silently switching from SQL storage to JSON if database initialization fails.
-          - Adds explicit JSON storage mode and encrypted MySQL connections (TLS required).
-          - Updates Cardboard 26.3 smoke tests for TextDisplay, native grave inventory and item serialization.
+          - Checks the packaged plugin on Paper 26.4 build 70 (alpha) and Cardboard 26.4.0.
+          - Preserves stored items from 2.2.0 and uses native item bytes for new saves.
+          - Handles cancelled deaths, keepInventory, experience-only graves and inventory transfers.
+          - Archives unclaimed contents and restores a history entry in one database transaction.
+          - Validates permissions, teleport destinations, prices and optional economy availability.
 
-          ### Compatibility
-          - Minecraft/Paper/Cardboard: 26.3
-          - Bukkit api-version: 26.3
-          - Java: 25
-
-          ### Upgrade notes
-          - Back up plugins/CloverGraves before replacing the plugin.
-          - Existing database tables, command aliases and permission nodes are unchanged.
-          - MySQL now requires TLS; configure the database server accordingly.
-          - For verified MySQL server identity, configure ssl-mode: VERIFY_IDENTITY and trusted certificates.
-          - Replace the old JAR while the server is stopped.
-          - SHA256SUMS.txt provides the release JAR checksum.
+          ### Upgrading
+          - Stop the server and back up the plugin directory and any external database before replacing the JAR.
+          - Existing permissions, config files and database tables are supported.
+          - New item data requires 2.3.0. Restore the backup if rolling back the plugin.
+          - Verify the download against SHA256SUMS.txt.
           NOTES
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$TARGET" release/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "$TAG" --title 'CloverGraves 2.2.0' --notes-file release-notes.md --latest --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title 'CloverGraves 2.3.0' --notes-file release-notes.md --latest --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" "$TARGET" release/SHA256SUMS.txt \
               --target "$GITHUB_SHA" \
-              --title 'CloverGraves 2.2.0' \
+              --title 'CloverGraves 2.3.0' \
               --notes-file release-notes.md \
               --latest \
               --repo "$GITHUB_REPOSITORY"
