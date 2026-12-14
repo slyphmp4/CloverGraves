@@ -42,7 +42,7 @@ public final class MessageService {
                 sender.sendMessage(Component.empty());
                 continue;
             }
-            sender.sendMessage(TextFormatter.format(prefix() + TextFormatter.replace(line, replacements)));
+            sender.sendMessage(TextFormatter.format(prefix() + line, replacements));
         }
     }
 
@@ -59,7 +59,7 @@ public final class MessageService {
     @NotNull
     public Component component(@NotNull String route, @NotNull Map<String, String> replacements) {
         String line = messages.getFirstLine(route, "");
-        return TextFormatter.format(prefix() + TextFormatter.replace(line, replacements));
+        return TextFormatter.format(prefix() + line, replacements);
     }
 
     @NotNull

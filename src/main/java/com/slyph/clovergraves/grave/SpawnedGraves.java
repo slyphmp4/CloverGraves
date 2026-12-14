@@ -1,15 +1,16 @@
 package com.slyph.clovergraves.grave;
 
 import com.slyph.clovergraves.storage.EndReason;
+import com.slyph.clovergraves.storage.GraveRecord;
 import com.slyph.clovergraves.storage.GraveStorage;
 import com.slyph.clovergraves.utils.LimitUtils;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Collection;
 import java.util.ArrayList;
-import org.bukkit.Location;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -31,7 +32,10 @@ public class SpawnedGraves {
 
     private static volatile GraveStorage storage;
 
-    public record PendingRemoval(long storageId, @NotNull EndReason reason) {
+    public record PendingRemoval(long storageId, @NotNull EndReason reason, @Nullable GraveRecord remaining) {
+        public PendingRemoval(long storageId, @NotNull EndReason reason) {
+            this(storageId, reason, null);
+        }
     }
 
     public static void setStorage(@Nullable GraveStorage newStorage) {
@@ -44,11 +48,15 @@ public class SpawnedGraves {
     }
 
     public static void addGrave(@NotNull Grave grave) {
+        if (graves.contains(grave) || grave.isRemoved()) return;
         enforceLimit(grave);
+        registerLoaded(grave);
+    }
 
-        graves.add(grave);
+    public static void registerLoaded(@NotNull Grave grave) {
+        if (grave.isRemoved() || !graves.add(grave)) return;
         byBlock.put(grave.getBlockKey(), grave);
-        byOwner.computeIfAbsent(grave.getPlayer().getUniqueId(), ignored -> new ConcurrentLinkedDeque<>()).addLast(grave);
+        byOwner.computeIfAbsent(grave.ownerId(), ignored -> new ConcurrentLinkedDeque<>()).addLast(grave);
         byChunk.computeIfAbsent(grave.getChunkKey(), ignored -> ConcurrentHashMap.newKeySet()).add(grave);
         bindEntity(grave);
         GraveLifecycleService.get().register(grave);
@@ -59,11 +67,13 @@ public class SpawnedGraves {
         int graveLimit = player == null ? CONFIG.getInt("grave-limit", -1) : LimitUtils.getGraveLimit(player);
         if (graveLimit < 0) return;
 
-        ConcurrentLinkedDeque<Grave> ownerGraves = byOwner.get(grave.getPlayer().getUniqueId());
+        ConcurrentLinkedDeque<Grave> ownerGraves = byOwner.get(grave.ownerId());
         if (ownerGraves == null || ownerGraves.size() < graveLimit) return;
 
-        Grave oldest = ownerGraves.peekFirst();
-        if (oldest != null) oldest.remove(EndReason.LIMIT);
+        List<Grave> active = ownerGraves.stream().filter(Grave::isActive).toList();
+        for (int i = 0; i < active.size() && active.size() - i >= graveLimit; i++) {
+            active.get(i).remove(EndReason.LIMIT);
+        }
     }
 
     public static void removeGrave(@NotNull Grave grave, @NotNull EndReason reason) {
@@ -72,7 +82,7 @@ public class SpawnedGraves {
         graves.remove(grave);
         byBlock.remove(grave.getBlockKey(), grave);
 
-        UUID owner = grave.getPlayer().getUniqueId();
+        UUID owner = grave.ownerId();
         ConcurrentLinkedDeque<Grave> ownerGraves = byOwner.get(owner);
         if (ownerGraves != null) {
             ownerGraves.remove(grave);
@@ -85,14 +95,11 @@ public class SpawnedGraves {
             if (chunkGraves.isEmpty()) byChunk.remove(grave.getChunkKey(), chunkGraves);
         }
 
-        if (grave.storageId() > 0) {
-            pendingRemovals.add(new PendingRemoval(grave.storageId(), reason));
+        if (!byBlock.containsKey(grave.getBlockKey()) && chunkGraves != null) {
+            chunkGraves.stream().filter(other -> other.getBlockKey().equals(grave.getBlockKey()))
+                    .max(java.util.Comparator.comparingLong(Grave::getSpawned))
+                    .ifPresent(other -> byBlock.put(other.getBlockKey(), other));
         }
-    }
-
-    @Nullable
-    public static EndReason consumeUnsavedRemoval(@NotNull Grave grave) {
-        return grave.removalReason();
     }
 
     public static void retryRemoval(@NotNull PendingRemoval removal) {
@@ -132,7 +139,7 @@ public class SpawnedGraves {
     @NotNull
     public static List<Grave> getGraves(@NotNull UUID owner) {
         ConcurrentLinkedDeque<Grave> ownerGraves = byOwner.get(owner);
-        return ownerGraves == null ? List.of() : List.copyOf(ownerGraves);
+        return ownerGraves == null ? List.of() : ownerGraves.stream().filter(Grave::isActive).toList();
     }
 
     @NotNull
@@ -163,7 +170,13 @@ public class SpawnedGraves {
     @Nullable
     public static Grave getLatestGrave(@NotNull UUID owner) {
         ConcurrentLinkedDeque<Grave> ownerGraves = byOwner.get(owner);
-        return ownerGraves == null ? null : ownerGraves.peekLast();
+        if (ownerGraves == null) return null;
+        var iterator = ownerGraves.descendingIterator();
+        while (iterator.hasNext()) {
+            Grave candidate = iterator.next();
+            if (candidate.isActive()) return candidate;
+        }
+        return null;
     }
 
     public static int count() {

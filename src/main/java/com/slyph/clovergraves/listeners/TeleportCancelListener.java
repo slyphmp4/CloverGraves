@@ -1,11 +1,13 @@
 package com.slyph.clovergraves.listeners;
 
+import com.slyph.clovergraves.commands.subcommands.TeleportConfirmations;
 import com.slyph.clovergraves.commands.subcommands.TeleportWarmups;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.jetbrains.annotations.NotNull;
@@ -43,7 +45,17 @@ public class TeleportCancelListener implements Listener {
 
     @EventHandler
     public void onQuit(@NotNull PlayerQuitEvent event) {
-        TeleportWarmups.clear(event.getPlayer().getUniqueId());
+        clear(event.getPlayer());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onDeath(PlayerDeathEvent event) {
+        clear(event.getEntity());
+    }
+
+    private void clear(Player player) {
+        TeleportWarmups.clear(player.getUniqueId());
+        TeleportConfirmations.clear(player.getUniqueId());
     }
 
     private void cancel(@NotNull Player player) {

@@ -1,5 +1,6 @@
 package com.slyph.clovergraves.utils;
 
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Material;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.inventory.ItemStack;
@@ -29,7 +30,8 @@ public class BlacklistUtils {
             String nameContains = CONFIG.getString(base + "name-contains");
             if (nameContains != null) {
                 ItemMeta meta = item.getItemMeta();
-                if (meta == null || !meta.hasDisplayName() || !meta.getDisplayName().contains(nameContains)) continue;
+                if (meta == null || meta.displayName() == null) continue;
+                if (!PlainTextComponentSerializer.plainText().serialize(meta.displayName()).contains(nameContains)) continue;
                 banned = true;
             }
 

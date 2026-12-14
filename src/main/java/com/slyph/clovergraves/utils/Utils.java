@@ -1,14 +1,15 @@
 package com.slyph.clovergraves.utils;
 
+import com.destroystokyo.paper.profile.PlayerProfile;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.SkullMeta;
-import org.bukkit.profile.PlayerProfile;
 import org.bukkit.profile.PlayerTextures;
 import org.jetbrains.annotations.NotNull;
 
+import java.net.MalformedURLException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -40,19 +41,23 @@ public class Utils {
     }
 
     private static boolean applyBase64Texture(@NotNull SkullMeta meta, String base64) {
-        if (base64 == null || base64.isBlank()) return false;
+        if (base64 == null || base64.isBlank() || base64.length() > 16384) return false;
         try {
             String json = new String(Base64.getDecoder().decode(base64), StandardCharsets.UTF_8);
             Matcher matcher = TEXTURE_URL.matcher(json);
             if (!matcher.find()) return false;
 
-            PlayerProfile profile = Bukkit.createPlayerProfile(UUID.randomUUID());
+            URI skin = URI.create(matcher.group(1));
+            if (!"textures.minecraft.net".equalsIgnoreCase(skin.getHost()) || skin.getPort() != -1
+                    || skin.getUserInfo() != null || !skin.getPath().matches("/texture/[a-fA-F0-9]{32,64}")
+                    || !("http".equalsIgnoreCase(skin.getScheme()) || "https".equalsIgnoreCase(skin.getScheme()))) return false;
+            PlayerProfile profile = Bukkit.createProfile(UUID.randomUUID());
             PlayerTextures textures = profile.getTextures();
-            textures.setSkin(URI.create(matcher.group(1)).toURL());
+            textures.setSkin(URI.create("https://textures.minecraft.net" + skin.getPath()).toURL());
             profile.setTextures(textures);
-            meta.setOwnerProfile(profile);
+            meta.setPlayerProfile(profile);
             return true;
-        } catch (Exception ignored) {
+        } catch (IllegalArgumentException | MalformedURLException ignored) {
             return false;
         }
     }

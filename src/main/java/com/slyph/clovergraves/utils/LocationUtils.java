@@ -27,14 +27,14 @@ public class LocationUtils {
     @NotNull
     public static HeightLimits getHeightLimits(@NotNull World world) {
         ConfigurationSection section = CONFIG.getSection("spawn-height-limits." + world.getName());
+        int min = world.getMinHeight();
+        int max = world.getMaxHeight() - 1;
         if (section != null) {
-            return new HeightLimits(section.getDouble("min"), section.getDouble("max"));
+            int low = Math.max(min, section.getInt("min", min));
+            int high = Math.min(max, section.getInt("max", max));
+            if (low <= high) return new HeightLimits(low, high);
         }
-
-        return switch (world.getEnvironment()) {
-            case NETHER, THE_END -> new HeightLimits(0, 255);
-            default -> new HeightLimits(-64, 319);
-        };
+        return new HeightLimits(min, max);
     }
 
     public static void clampLocation(@NotNull Location location) {

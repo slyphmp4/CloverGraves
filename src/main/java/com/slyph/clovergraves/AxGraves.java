@@ -62,6 +62,7 @@ public final class AxGraves extends JavaPlugin {
     private static boolean debugMode;
 
     private volatile boolean shuttingDown;
+    private GraveStorage openedStorage;
 
     @NotNull
     public static AxGraves getInstance() {
@@ -98,7 +99,7 @@ public final class AxGraves extends JavaPlugin {
 
         try {
             new Metrics(this, 20332);
-        } catch (Throwable ex) {
+        } catch (RuntimeException | LinkageError ex) {
             CloverLogger.warn("bStats could not be initialized: {}", ex.getMessage());
         }
 
@@ -121,14 +122,10 @@ public final class AxGraves extends JavaPlugin {
         if (CONFIG.getBoolean("update-notifier.enabled", true)) new UpdateNotifier();
 
         String server = (Bukkit.getName() + " " + Bukkit.getVersion()).toLowerCase(Locale.ROOT);
-        if (server.contains("cardboard") && "26.3".equals(Bukkit.getMinecraftVersion())) {
-            CloverLogger.info("Cardboard 26.3 detected; CloverGraves is using native Bukkit TextDisplay holograms");
-        } else if (!"26.3".equals(Bukkit.getMinecraftVersion())) {
-            CloverLogger.warn("CloverGraves targets Minecraft/Cardboard 26.3; detected Minecraft {}", Bukkit.getMinecraftVersion());
-        }
-
-        if (Boolean.getBoolean("clovergraves.compatTest")) {
-            Bukkit.getScheduler().runTaskLater(this, CardboardCompatibilitySelfTest::run, 20L);
+        if (server.contains("cardboard") && "26.4".equals(Bukkit.getMinecraftVersion())) {
+            CloverLogger.info("Cardboard 26.4 detected; CloverGraves is using native Bukkit TextDisplay holograms");
+        } else if (!"26.4".equals(Bukkit.getMinecraftVersion())) {
+            CloverLogger.warn("CloverGraves targets Minecraft/Cardboard 26.4; detected Minecraft {}", Bukkit.getMinecraftVersion());
         }
     }
 
@@ -170,12 +167,16 @@ public final class AxGraves extends JavaPlugin {
         }
         records.sort(Comparator.comparingLong(GraveRecord::createdAt));
 
-        SpawnedGraves.setStorage(storage);
-        if (shuttingDown || records.isEmpty()) return;
-
+        openedStorage = storage;
+        if (shuttingDown) return;
         CloverScheduler.get().run(() -> {
             if (shuttingDown) return;
             for (GraveRecord record : records) restoreGrave(record);
+            SpawnedGraves.setStorage(openedStorage);
+            CloverLogger.info("Grave storage ready, loaded {} of {} grave(s)", SpawnedGraves.count(), records.size());
+            if (Boolean.getBoolean("clovergraves.compatTest")) {
+                Bukkit.getScheduler().runTaskLater(this, CardboardCompatibilitySelfTest::run, 20L);
+            }
         });
     }
 
@@ -254,30 +255,32 @@ public final class AxGraves extends JavaPlugin {
     }
 
     private void restoreGrave(@NotNull GraveRecord record) {
-        Location location = LocationCodec.deserialize(record.location());
-        if (location == null || location.getWorld() == null) {
-            CloverLogger.warn("skipping a saved grave for {}; its world is not loaded", record.owner());
-            return;
-        }
-
-        CloverScheduler.get().runAt(location, () -> {
-            if (shuttingDown) return;
-            try {
-                OfflinePlayer owner = Bukkit.getOfflinePlayer(record.owner());
-                ItemStack[] items = ItemSerialization.deserialize(record.items());
-                Grave grave = new Grave(location, owner, Arrays.asList(items), record.storedXP(), record.createdAt(), InventoryOrderSnapshot.EMPTY);
-                grave.assignStorageId(record.id());
-                grave.markPersisted(grave.snapshot().version());
-                SpawnedGraves.addGrave(grave);
-            } catch (RuntimeException ex) {
-                CloverLogger.error("failed to restore a saved grave for {}", record.owner(), ex);
+        try {
+            Location location = LocationCodec.deserialize(record.location());
+            if (location == null) {
+                CloverLogger.warn("skipping grave {} with an unavailable world or invalid location", record.id());
+                return;
             }
-        });
+            OfflinePlayer owner = Bukkit.getOfflinePlayer(record.owner());
+            ItemStack[] items = ItemSerialization.deserialize(record.items());
+            Grave grave = new Grave(location, owner, Arrays.asList(items), record.storedXP(),
+                    record.createdAt(), InventoryOrderSnapshot.EMPTY);
+            grave.assignStorageId(record.id());
+            grave.markPersisted(grave.snapshot().version());
+            SpawnedGraves.registerLoaded(grave);
+        } catch (RuntimeException ex) {
+            CloverLogger.error("failed to restore saved grave {} for {}, leaving the record intact", record.id(), record.owner(), ex);
+        }
     }
 
     @Override
     public void onDisable() {
         shuttingDown = true;
+        if (EXECUTOR == null) {
+            CloverScheduler.get().shutdown();
+            instance = null;
+            return;
+        }
         SaveGraves.stop();
         boolean persistRequested = CONFIG != null && CONFIG.getBoolean("save-graves.enabled", true);
 
@@ -288,6 +291,7 @@ public final class AxGraves extends JavaPlugin {
             }
 
             try {
+                grave.syncFromView(null);
                 grave.contents().refreshSnapshot();
             } catch (RuntimeException ex) {
                 CloverLogger.error("failed to refresh a grave snapshot during shutdown", ex);
@@ -305,7 +309,7 @@ public final class AxGraves extends JavaPlugin {
         if (EXECUTOR == null) return;
 
         Future<?> finalizer = EXECUTOR.submit(() -> {
-            GraveStorage storage = SpawnedGraves.storage();
+            GraveStorage storage = openedStorage;
             if (storage == null) return;
 
             try {
@@ -320,6 +324,7 @@ public final class AxGraves extends JavaPlugin {
                     CloverLogger.error("failed to close grave storage", ex);
                 } finally {
                     SpawnedGraves.setStorage(null);
+                    openedStorage = null;
                 }
             }
         });

@@ -29,6 +29,13 @@ class SqliteGraveStorageTest {
             long historyId = storage.history(owner, 1).getFirst().id();
             assertTrue(storage.claimForRestore(historyId));
             storage.releaseRestoreClaim(historyId);
+            GraveRecord entry = storage.historyEntry(historyId).orElseThrow();
+            long live = storage.restore(entry, 55);
+            assertTrue(live > 0);
+            assertEquals(-1, storage.restore(entry, 56));
+            assertEquals(2, storage.loadAll().size());
+            storage.rollbackRestore(entry, live, 55);
+            assertEquals(1, storage.loadAll().size());
             assertTrue(storage.claimForRestore(historyId));
         } finally {
             storage.close();

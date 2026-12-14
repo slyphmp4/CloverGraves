@@ -27,7 +27,7 @@ public final class LocationCodec {
         try {
             World world = Bukkit.getWorld(parts[0]);
             if (world == null) return null;
-            return new Location(
+            Location result = new Location(
                     world,
                     Double.parseDouble(parts[1]),
                     Double.parseDouble(parts[2]),
@@ -35,7 +35,10 @@ public final class LocationCodec {
                     Float.parseFloat(parts[4]),
                     Float.parseFloat(parts[5])
             );
-        } catch (NumberFormatException ex) {
+            result.checkFinite();
+            if (Math.abs(result.getX()) > 30_000_000 || Math.abs(result.getZ()) > 30_000_000) return null;
+            return result;
+        } catch (IllegalArgumentException ex) {
             return null;
         }
     }

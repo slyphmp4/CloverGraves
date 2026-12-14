@@ -2,6 +2,7 @@ package com.slyph.clovergraves.utils;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.jetbrains.annotations.NotNull;
@@ -14,7 +15,7 @@ import java.util.regex.Pattern;
 public final class TextFormatter {
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
     private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.builder()
-            .character('§')
+            .character(LegacyComponentSerializer.SECTION_CHAR)
             .hexColors()
             .useUnusualXRepeatedCharacterHexFormat()
             .build();
@@ -32,7 +33,17 @@ public final class TextFormatter {
 
     @NotNull
     public static Component format(@NotNull String input, @NotNull Map<String, String> replacements) {
-        return format(replace(input, replacements));
+        if (replacements.isEmpty()) return format(input);
+        TagResolver.Builder values = TagResolver.builder();
+        String template = input;
+        int index = 0;
+        for (Map.Entry<String, String> entry : replacements.entrySet()) {
+            if (entry.getKey().isEmpty() || !template.contains(entry.getKey())) continue;
+            String name = "clover_arg_" + index++;
+            template = template.replace(entry.getKey(), "<" + name + ">");
+            values.resolver(Placeholder.unparsed(name, entry.getValue()));
+        }
+        return format(template, values.build());
     }
 
     @NotNull
@@ -65,7 +76,7 @@ public final class TextFormatter {
 
     @NotNull
     private static String toMiniMessage(@NotNull String input) {
-        String value = input.replace('§', '&');
+        String value = input.replace(LegacyComponentSerializer.SECTION_CHAR, '&');
 
         Matcher legacyHex = LEGACY_HEX.matcher(value);
         StringBuilder legacyHexBuffer = new StringBuilder();

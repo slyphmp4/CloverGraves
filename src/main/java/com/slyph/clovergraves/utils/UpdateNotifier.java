@@ -9,6 +9,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -37,7 +38,7 @@ public class UpdateNotifier implements Listener {
     }
 
     public UpdateNotifier() {
-        current = AxGraves.getInstance().getDescription().getVersion();
+        current = AxGraves.getInstance().getPluginMeta().getVersion();
         Bukkit.getPluginManager().registerEvents(this, AxGraves.getInstance());
 
         long period = 30L * 60L * 20L;
@@ -81,7 +82,11 @@ public class UpdateNotifier implements Listener {
             if (!matcher.find()) return null;
             String tag = matcher.group(1).trim();
             return tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
-        } catch (Exception ignored) {
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (IOException ex) {
+            if (AxGraves.isDebugMode()) CloverLogger.warn("update check failed: {}", ex.getMessage());
             return null;
         }
     }

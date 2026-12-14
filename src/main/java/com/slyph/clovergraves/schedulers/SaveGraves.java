@@ -54,6 +54,19 @@ public class SaveGraves {
         EXECUTOR.execute(() -> persistOne(grave, snapshot, storage));
     }
 
+    public static void removeNow(@NotNull Grave grave, @NotNull EndReason reason, @NotNull GraveSnapshot remaining) {
+        GraveStorage storage = SpawnedGraves.storage();
+        if (storage == null) return;
+
+        // The single writer assigns the ID before processing this removal, even during an INSERT.
+        EXECUTOR.execute(() -> {
+            long id = grave.storageId();
+            if (id <= 0) return;
+            SpawnedGraves.retryRemoval(new SpawnedGraves.PendingRemoval(id, reason, toRecord(grave, remaining)));
+            flushRemovals(storage);
+        });
+    }
+
     public static void flushDirty() {
         GraveStorage storage = SpawnedGraves.storage();
         if (storage == null) return;
@@ -89,11 +102,6 @@ public class SaveGraves {
                 }
 
                 request.grave().assignStorageId(assignedId);
-                EndReason removedReason = SpawnedGraves.consumeUnsavedRemoval(request.grave());
-                if (removedReason != null) {
-                    removeOrRetry(storage, assignedId, removedReason);
-                    continue;
-                }
                 request.grave().markPersisted(request.snapshot().version());
             }
         } catch (RuntimeException ex) {
@@ -105,7 +113,7 @@ public class SaveGraves {
         SpawnedGraves.PendingRemoval removal;
         while ((removal = SpawnedGraves.pollRemoval()) != null) {
             try {
-                storage.remove(removal.storageId(), removal.reason());
+                storage.remove(removal.storageId(), removal.reason(), removal.remaining());
             } catch (RuntimeException ex) {
                 SpawnedGraves.retryRemoval(removal);
                 CloverLogger.error("failed to remove grave {} from storage", removal.storageId(), ex);
@@ -115,7 +123,7 @@ public class SaveGraves {
     }
 
     private static void persistOne(@NotNull Grave grave, @NotNull GraveSnapshot snapshot, @NotNull GraveStorage storage) {
-        if (grave.isRemoved() || snapshot.version() <= grave.lastPersistedVersion()) return;
+        if (snapshot.version() <= grave.lastPersistedVersion() || (grave.isRemoved() && grave.storageId() > 0)) return;
         try {
             long assignedId = storage.save(toRecord(grave, snapshot));
             if (assignedId <= 0) {
@@ -123,23 +131,9 @@ public class SaveGraves {
             }
 
             grave.assignStorageId(assignedId);
-            EndReason removedReason = SpawnedGraves.consumeUnsavedRemoval(grave);
-            if (removedReason != null) {
-                removeOrRetry(storage, assignedId, removedReason);
-                return;
-            }
             grave.markPersisted(snapshot.version());
         } catch (RuntimeException ex) {
             CloverLogger.error("failed to save a grave to storage", ex);
-        }
-    }
-
-    private static void removeOrRetry(GraveStorage storage, long id, EndReason reason) {
-        try {
-            storage.remove(id, reason);
-        } catch (RuntimeException ex) {
-            SpawnedGraves.retryRemoval(new SpawnedGraves.PendingRemoval(id, reason));
-            CloverLogger.error("failed to remove grave {}; queued for retry", id, ex);
         }
     }
 
@@ -147,7 +141,7 @@ public class SaveGraves {
     private static GraveRecord toRecord(@NotNull Grave grave, @NotNull GraveSnapshot snapshot) {
         return new GraveRecord(
                 grave.storageId(),
-                grave.getPlayer().getUniqueId(),
+                grave.ownerId(),
                 grave.getPlayerName(),
                 grave.getStorageLocation(),
                 snapshot.serializedItems(),
@@ -159,10 +153,11 @@ public class SaveGraves {
         );
     }
 
+    @SuppressWarnings("deprecation") // Paper 26.4 exposes the world data version only through UnsafeValues.
     private static int resolveDataVersion() {
         try {
             return org.bukkit.Bukkit.getUnsafe().getDataVersion();
-        } catch (Throwable ignored) {
+        } catch (UnsupportedOperationException | LinkageError ignored) {
             return -1;
         }
     }

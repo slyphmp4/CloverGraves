@@ -30,7 +30,7 @@ public final class CloverPlaceholderExpansion extends PlaceholderExpansion {
     @Override
     @NotNull
     public String getVersion() {
-        return AxGraves.getInstance().getDescription().getVersion();
+        return AxGraves.getInstance().getPluginMeta().getVersion();
     }
 
     @Override

@@ -10,6 +10,7 @@ public record PlacementSettings(boolean enabled, boolean avoidLava, boolean avoi
 
     public PlacementSettings {
         maxHorizontalRadius = Math.min(Math.max(maxHorizontalRadius, 0), HARD_RADIUS_CAP);
-        maxVerticalDistance = Math.max(maxVerticalDistance, 0);
+        if (minY > maxY) throw new IllegalArgumentException("Invalid placement height range");
+        maxVerticalDistance = Math.clamp(maxVerticalDistance, 0, (int) Math.min(4096L, (long) maxY - minY));
     }
 }

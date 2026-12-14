@@ -16,6 +16,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
@@ -24,6 +25,7 @@ import org.bukkit.entity.TextDisplay;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -44,10 +46,22 @@ public final class CardboardCompatibilitySelfTest {
             World world = Bukkit.getWorlds().stream().findFirst().orElseThrow();
             Location location = world.getSpawnLocation().clone().add(0.5, 3, 0.5);
 
+            location.getChunk().load();
+            location.clone().add(2, 0, 0).getChunk().load();
             ItemStack[] source = {new ItemStack(Material.STONE, 3), new ItemStack(Material.DIAMOND, 1)};
+            NamespacedKey key = new NamespacedKey(AxGraves.getInstance(), "selftest");
+            source[1].editMeta(meta -> {
+                meta.displayName(Component.text("Тест 26.4"));
+                meta.getPersistentDataContainer().set(key, PersistentDataType.STRING, "preserved");
+            });
             ItemStack[] restored = ItemSerialization.deserialize(ItemSerialization.serialize(source));
             if (restored.length != 2 || restored[0] == null || restored[0].getType() != Material.STONE || restored[0].getAmount() != 3) {
                 throw new IllegalStateException("Bukkit item serialization round-trip failed");
+            }
+
+            if (!source[1].equals(restored[1]) || !"preserved".equals(
+                    restored[1].getItemMeta().getPersistentDataContainer().get(key, PersistentDataType.STRING))) {
+                throw new IllegalStateException("Item metadata round-trip failed");
             }
 
             ArmorStand armorStand = (ArmorStand) world.spawnEntity(location, EntityType.ARMOR_STAND);
@@ -145,7 +159,7 @@ public final class CardboardCompatibilitySelfTest {
 
             GraveInventoryHolder inventoryHolder = new GraveInventoryHolder(lifecycleGrave);
             Inventory graveInventory = lifecycleGrave.contents().openFor(inventoryHolder, 1);
-            if (inventoryHolder.getInventory() != graveInventory) {
+            if (inventoryHolder.getInventory() != graveInventory || graveInventory.getHolder() != inventoryHolder) {
                 throw new IllegalStateException("grave inventory holder was not bound to the created inventory");
             }
             if (graveInventory.getSize() != 9) {
@@ -161,28 +175,31 @@ public final class CardboardCompatibilitySelfTest {
             if (!lifecycleGrave.isRemoved()) throw new IllegalStateException("test grave was not removed");
             lifecycleGrave = null;
 
-            CloverLogger.info("CLOVERGRAVES_CARDBOARD_26_3_SELFTEST_PASS");
+            CloverLogger.info("CLOVERGRAVES_CARDBOARD_26_4_SELFTEST_PASS");
         } catch (Throwable throwable) {
-            CloverLogger.error("CLOVERGRAVES_CARDBOARD_26_3_SELFTEST_FAIL", throwable);
+            CloverLogger.error("CLOVERGRAVES_CARDBOARD_26_4_SELFTEST_FAIL", throwable);
             Bukkit.getPluginManager().disablePlugin(AxGraves.getInstance());
         } finally {
             if (lifecycleGrave != null) {
                 try {
                     lifecycleGrave.contents().drainItems();
                     lifecycleGrave.remove(EndReason.REMOVED);
-                } catch (Throwable ignored) {
+                } catch (RuntimeException | LinkageError ex) {
+                    CloverLogger.error("compatibility test cleanup failed", ex);
                 }
             }
             if (hologram != null) {
                 try {
                     hologram.remove();
-                } catch (Throwable ignored) {
+                } catch (RuntimeException | LinkageError ex) {
+                    CloverLogger.error("compatibility test cleanup failed", ex);
                 }
             }
             for (Entity entity : spawned) {
                 try {
                     entity.remove();
-                } catch (Throwable ignored) {
+                } catch (RuntimeException | LinkageError ex) {
+                    CloverLogger.error("compatibility test cleanup failed", ex);
                 }
             }
         }

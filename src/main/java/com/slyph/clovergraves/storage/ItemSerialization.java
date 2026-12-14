@@ -1,63 +1,59 @@
 package com.slyph.clovergraves.storage;
 
+import com.slyph.clovergraves.utils.InventoryUtils;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.util.io.BukkitObjectInputStream;
-import org.bukkit.util.io.BukkitObjectOutputStream;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.lang.reflect.Method;
+import java.io.IOException;
+import java.nio.ByteBuffer;
 
 public final class ItemSerialization {
-    private static final int MAGIC = 0x43475231;
+    private static final int MAX_BYTES = 16 * 1024 * 1024;
+    private static final int STREAM_HEADER = 0xACED0005;
 
     private ItemSerialization() {
     }
 
     public static byte[] serialize(ItemStack[] items) {
-        try {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            try (BukkitObjectOutputStream output = new BukkitObjectOutputStream(bytes)) {
-                output.writeInt(MAGIC);
-                output.writeInt(items.length);
-                for (ItemStack item : items) {
-                    output.writeObject(item);
-                }
-            }
-            return bytes.toByteArray();
-        } catch (Exception ex) {
-            throw new IllegalStateException("Failed to serialize grave items", ex);
-        }
+        checkLength(items.length);
+        byte[] bytes = ItemStack.serializeItemsAsBytes(items);
+        if (bytes.length > MAX_BYTES) throw new IllegalArgumentException("Grave item data is too large");
+        return bytes;
     }
 
     public static ItemStack[] deserialize(byte[] data) {
-        try {
-            try (BukkitObjectInputStream input = new BukkitObjectInputStream(new ByteArrayInputStream(data))) {
-                if (input.readInt() != MAGIC) throw new IllegalStateException("Unknown CloverGraves item format");
-                int length = input.readInt();
-                if (length < 0 || length > 1000) throw new IllegalStateException("Invalid item array length " + length);
-
-                ItemStack[] items = new ItemStack[length];
-                for (int i = 0; i < length; i++) {
-                    Object value = input.readObject();
-                    items[i] = value instanceof ItemStack item ? item : null;
-                }
-                return items;
-            }
-        } catch (Exception primary) {
-            ItemStack[] legacy = deserializePaperLegacy(data);
-            if (legacy != null) return legacy;
-            throw new IllegalStateException("Failed to deserialize grave items", primary);
+        if (data == null || data.length < 5 || data.length > MAX_BYTES) {
+            throw new IllegalArgumentException("Invalid grave data size");
         }
+        ByteBuffer buffer = ByteBuffer.wrap(data);
+        if (buffer.getInt(0) == STREAM_HEADER) {
+            try (LegacyItemInput input = new LegacyItemInput(data)) {
+                if (input.readInt() != 0x43475231) throw new IOException("Unknown grave format");
+                int count = input.readInt();
+                checkLength(count);
+                ItemStack[] items = new ItemStack[count];
+                for (int i = 0; i < count; i++) items[i] = input.readItem();
+                return items;
+            } catch (IOException | ClassNotFoundException ex) {
+                throw new IllegalArgumentException("Invalid legacy grave data", ex);
+            }
+        }
+
+        if (buffer.get() != 1) throw new IllegalArgumentException("Unknown item array version");
+        int count = buffer.getInt();
+        checkLength(count);
+        for (int i = 0; i < count; i++) {
+            if (buffer.remaining() < Integer.BYTES) throw new IllegalArgumentException("Missing item length");
+            int size = buffer.getInt();
+            if (size < 0 || size > buffer.remaining()) throw new IllegalArgumentException("Invalid item length");
+            buffer.position(buffer.position() + size);
+        }
+        if (buffer.hasRemaining()) throw new IllegalArgumentException("Trailing item data");
+        return ItemStack.deserializeItemsFromBytes(data);
     }
 
-    private static ItemStack[] deserializePaperLegacy(byte[] data) {
-        try {
-            Method method = ItemStack.class.getMethod("deserializeItemsFromBytes", byte[].class);
-            Object result = method.invoke(null, data);
-            return result instanceof ItemStack[] items ? items : null;
-        } catch (Throwable ignored) {
-            return null;
+    private static void checkLength(int length) {
+        if (length < 0 || length > InventoryUtils.MAX_SLOTS) {
+            throw new IllegalArgumentException("Invalid grave slot count " + length);
         }
     }
 }

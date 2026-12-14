@@ -4,6 +4,7 @@ import com.slyph.clovergraves.utils.CloverLogger;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -84,6 +85,7 @@ public class SqlGraveStorage implements GraveStorage {
         }
 
         HikariConfig hikari = new HikariConfig();
+        hikari.setDriverClassName("com.mysql.cj.jdbc.Driver");
         hikari.setJdbcUrl(config.url());
         if (!config.username().isBlank()) hikari.setUsername(config.username());
         if (!config.password().isBlank()) hikari.setPassword(config.password());
@@ -165,6 +167,16 @@ public class SqlGraveStorage implements GraveStorage {
         }
     }
 
+    boolean hasGraveData() {
+        String sql = "SELECT 1 WHERE EXISTS (SELECT 1 FROM " + graves() + ") OR EXISTS (SELECT 1 FROM " + history() + ")";
+        try (Connection connection = open(); Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(sql)) {
+            return rs.next();
+        } catch (SQLException ex) {
+            throw new IllegalStateException("failed to check for existing grave data", ex);
+        }
+    }
+
     @Override
     @NotNull
     public List<GraveRecord> loadAll() {
@@ -234,7 +246,7 @@ public class SqlGraveStorage implements GraveStorage {
 
                 c.commit();
                 return ids;
-            } catch (SQLException ex) {
+            } catch (SQLException | RuntimeException ex) {
                 c.rollback();
                 throw ex;
             } finally {
@@ -271,14 +283,20 @@ public class SqlGraveStorage implements GraveStorage {
 
     @Override
     public void remove(long id, @NotNull EndReason reason) {
+        remove(id, reason, null);
+    }
+
+    @Override
+    public void remove(long id, @NotNull EndReason reason, @Nullable GraveRecord remaining) {
+        if (remaining != null && id != remaining.id()) throw new IllegalArgumentException("Grave ID mismatch");
         try (Connection c = open()) {
             boolean originalAutoCommit = c.getAutoCommit();
             c.setAutoCommit(false);
             try {
-                UUID owner = archiveAndDelete(c, id, reason);
+                UUID owner = archiveAndDelete(c, id, reason, remaining);
                 if (historyEnabled && owner != null) pruneHistory(c, owner);
                 c.commit();
-            } catch (SQLException ex) {
+            } catch (SQLException | RuntimeException ex) {
                 c.rollback();
                 throw ex;
             } finally {
@@ -289,7 +307,7 @@ public class SqlGraveStorage implements GraveStorage {
         }
     }
 
-    private UUID archiveAndDelete(@NotNull Connection c, long id, @NotNull EndReason reason) throws SQLException {
+    private UUID archiveAndDelete(@NotNull Connection c, long id, @NotNull EndReason reason, @Nullable GraveRecord remaining) throws SQLException {
         UUID owner = null;
         if (historyEnabled) {
             String select = "SELECT owner, owner_name, location, items, data_version, stored_xp, created_at FROM " + graves() + " WHERE id=?";
@@ -298,14 +316,17 @@ public class SqlGraveStorage implements GraveStorage {
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
                         owner = UUID.fromString(rs.getString("owner"));
+                        if (remaining != null && !owner.equals(remaining.owner())) {
+                            throw new IllegalArgumentException("Grave owner mismatch");
+                        }
                         String insert = "INSERT INTO " + history() + " (owner, owner_name, location, items, data_version, stored_xp, created_at, end_reason, ended_at, restored) VALUES (?,?,?,?,?,?,?,?,?,FALSE)";
                         try (PreparedStatement hist = c.prepareStatement(insert)) {
                             hist.setString(1, rs.getString("owner"));
                             hist.setString(2, rs.getString("owner_name"));
                             hist.setString(3, rs.getString("location"));
-                            hist.setBytes(4, rs.getBytes("items"));
-                            hist.setInt(5, rs.getInt("data_version"));
-                            hist.setInt(6, rs.getInt("stored_xp"));
+                            hist.setBytes(4, remaining == null ? rs.getBytes("items") : remaining.items());
+                            hist.setInt(5, remaining == null ? rs.getInt("data_version") : remaining.dataVersion());
+                            hist.setInt(6, remaining == null ? rs.getInt("stored_xp") : remaining.storedXP());
                             hist.setLong(7, rs.getLong("created_at"));
                             hist.setString(8, reason.name());
                             hist.setLong(9, System.currentTimeMillis());
@@ -318,7 +339,9 @@ public class SqlGraveStorage implements GraveStorage {
 
         try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + graves() + " WHERE id=?")) {
             ps.setLong(1, id);
-            ps.executeUpdate();
+            if (ps.executeUpdate() == 0 && owner != null) {
+                throw new SQLException("grave already archived by another writer");
+            }
         }
         return owner;
     }
@@ -334,7 +357,7 @@ public class SqlGraveStorage implements GraveStorage {
 
         if (keepPerPlayer > 0) {
             String sql = "DELETE FROM " + history() + " WHERE owner = ? AND id NOT IN (" +
-                    "SELECT id FROM (SELECT id FROM " + history() + " WHERE owner = ? ORDER BY ended_at DESC LIMIT ?) keep_ids)";
+                    "SELECT id FROM (SELECT id FROM " + history() + " WHERE owner = ? ORDER BY ended_at DESC, id DESC LIMIT ?) keep_ids)";
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 ps.setString(1, owner.toString());
                 ps.setString(2, owner.toString());
@@ -351,7 +374,7 @@ public class SqlGraveStorage implements GraveStorage {
         if (!historyEnabled) return result;
 
         String sql = "SELECT id, owner, owner_name, location, items, data_version, stored_xp, created_at, end_reason, ended_at, restored FROM "
-                + history() + " WHERE owner=? ORDER BY ended_at DESC LIMIT ?";
+                + history() + " WHERE owner=? ORDER BY ended_at DESC, id DESC LIMIT ?";
         try (Connection c = open(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, owner.toString());
             ps.setInt(2, Math.max(1, limit));
@@ -382,10 +405,76 @@ public class SqlGraveStorage implements GraveStorage {
         return Optional.empty();
     }
 
+    public Optional<UUID> historyOwner(@NotNull String name) {
+        if (!historyEnabled || name.isBlank() || name.length() > 64) return Optional.empty();
+        String sql = "SELECT DISTINCT owner FROM " + history() + " WHERE LOWER(owner_name) = LOWER(?) LIMIT 2";
+        try (Connection c = open(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, name);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return Optional.empty();
+                UUID owner = UUID.fromString(rs.getString(1));
+                return rs.next() ? Optional.empty() : Optional.of(owner);
+            }
+        } catch (SQLException | IllegalArgumentException ex) {
+            CloverLogger.error("failed to resolve grave history owner", ex);
+            return Optional.empty();
+        }
+    }
+
+    public long restore(@NotNull GraveRecord entry, long createdAt) {
+        if (!historyEnabled || entry.restored() || entry.endReason() == EndReason.LOOTED) return -1;
+        String claim = "UPDATE " + history() + " SET restored=TRUE WHERE id=? AND owner=? AND restored=FALSE AND end_reason <> 'LOOTED'";
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            try (PreparedStatement ps = c.prepareStatement(claim)) {
+                ps.setLong(1, entry.id());
+                ps.setString(2, entry.owner().toString());
+                if (ps.executeUpdate() != 1) {
+                    c.rollback();
+                    return -1;
+                }
+                long id = insertOne(c, new GraveRecord(-1, entry.owner(), entry.ownerName(), entry.location(),
+                        entry.items(), entry.dataVersion(), entry.storedXP(), createdAt, null, null));
+                if (id <= 0) throw new SQLException("invalid restored grave ID");
+                c.commit();
+                return id;
+            } catch (SQLException | RuntimeException ex) {
+                c.rollback();
+                throw ex;
+            }
+        } catch (SQLException ex) {
+            throw new IllegalStateException("failed to restore grave " + entry.id(), ex);
+        }
+    }
+
+    public void rollbackRestore(@NotNull GraveRecord entry, long id, long createdAt) {
+        String remove = "DELETE FROM " + graves() + " WHERE id=? AND owner=? AND created_at=?";
+        String release = "UPDATE " + history() + " SET restored=FALSE WHERE id=? AND owner=? AND restored=TRUE";
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            try (PreparedStatement delete = c.prepareStatement(remove); PreparedStatement undo = c.prepareStatement(release)) {
+                delete.setLong(1, id);
+                delete.setString(2, entry.owner().toString());
+                delete.setLong(3, createdAt);
+                if (delete.executeUpdate() == 1) {
+                    undo.setLong(1, entry.id());
+                    undo.setString(2, entry.owner().toString());
+                    undo.executeUpdate();
+                }
+                c.commit();
+            } catch (SQLException | RuntimeException ex) {
+                c.rollback();
+                throw ex;
+            }
+        } catch (SQLException ex) {
+            throw new IllegalStateException("failed to roll back grave " + id, ex);
+        }
+    }
+
     @Override
     public boolean claimForRestore(long historyId) {
         if (!historyEnabled) return false;
-        String sql = "UPDATE " + history() + " SET restored = TRUE WHERE id = ? AND restored = FALSE";
+        String sql = "UPDATE " + history() + " SET restored = TRUE WHERE id = ? AND restored = FALSE AND end_reason <> 'LOOTED'";
         try (Connection c = open(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setLong(1, historyId);
             return ps.executeUpdate() > 0;

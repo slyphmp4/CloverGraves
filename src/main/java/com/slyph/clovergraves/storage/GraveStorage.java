@@ -1,6 +1,7 @@
 package com.slyph.clovergraves.storage;
 
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,6 +35,10 @@ public interface GraveStorage {
 
     /** Removes a live grave and, if the backend supports history, archives it under {@code reason}. */
     void remove(long id, @NotNull EndReason reason);
+
+    default void remove(long id, @NotNull EndReason reason, @Nullable GraveRecord remaining) {
+        remove(id, reason);
+    }
 
     @NotNull
     List<GraveRecord> history(@NotNull UUID owner, int limit);

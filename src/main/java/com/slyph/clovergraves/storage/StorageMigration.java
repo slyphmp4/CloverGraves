@@ -4,9 +4,9 @@ import com.slyph.clovergraves.utils.CloverLogger;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 
 public final class StorageMigration {
@@ -18,8 +18,9 @@ public final class StorageMigration {
         File legacy = new File(dataFolder, "data.json");
         if (!legacy.exists()) return;
 
-        if (!target.loadAll().isEmpty()) {
-            CloverLogger.warn("found a legacy data.json next to an already-populated database - leaving it untouched. Delete it manually once you've confirmed the database has everything it should.");
+        Path backup = legacy.toPath().resolveSibling("data.json.migrated");
+        if (Files.exists(backup) || (target instanceof SqlGraveStorage sql ? sql.hasGraveData() : !target.loadAll().isEmpty())) {
+            CloverLogger.warn("existing grave data or a prior migration was found, leaving data.json untouched");
             return;
         }
 
@@ -39,10 +40,9 @@ public final class StorageMigration {
         CloverLogger.info("migrated {} grave(s) from data.json into the database", records.size());
 
         try {
-            Path renamed = legacy.toPath().resolveSibling("data.json.migrated");
-            Files.move(legacy.toPath(), renamed, StandardCopyOption.REPLACE_EXISTING);
-        } catch (Exception ex) {
-            CloverLogger.error("migration succeeded but renaming data.json failed - rename or delete it manually to avoid re-migrating on the next start", ex);
+            Files.move(legacy.toPath(), backup);
+        } catch (IOException ex) {
+            throw new IllegalStateException("grave migration completed but data.json could not be archived", ex);
         }
     }
 }
