@@ -9,7 +9,11 @@ group = "com.slyph"
 version = "2.3.0"
 
 repositories {
-    mavenCentral()
+    if (System.getenv("GITHUB_ACTIONS") == "true") {
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
+    } else {
+        mavenCentral()
+    }
     maven("https://repo.papermc.io/repository/maven-public/")
     maven("https://repo.helpch.at/releases/") {
         content { includeGroup("me.clip") }
