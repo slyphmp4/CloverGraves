@@ -69,7 +69,7 @@ The CI pipeline also includes Cardboard-oriented compatibility checks for the mo
 
 Stop the server and back up the entire `plugins/CloverGraves` directory and any external database. Replace the old JAR and restart. Keep your existing configuration and permission nodes. The bundled defaults supply missing message keys. Check the console for `Grave storage ready` and compare the loaded count with the saved count.
 
-CloverGraves reads 2.2.0 item data through a restricted legacy reader and writes native item bytes when a grave changes. Unsupported records stay in storage and are reported in the log. To roll back, restore the data backup alongside the old plugin and server. During storage initialization, deaths follow the normal server drop rules.
+CloverGraves reads 2.2.0 item data through a restricted legacy reader and writes native item bytes when a grave changes, except on Cardboard 26.2 where the native serializer is incomplete. That runtime uses a bounded component-based format with a losslessness check; the new reader accepts both formats. Unsupported records stay in storage and are reported in the log. To roll back, restore the data backup alongside the old plugin and server. The component format requires CloverGraves 2.3.1 or later. During storage initialization, deaths follow the normal server drop rules.
 
 ---
 

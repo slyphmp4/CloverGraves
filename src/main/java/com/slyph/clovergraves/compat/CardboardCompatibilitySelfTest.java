@@ -19,6 +19,7 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.entity.ArmorStand;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.TextDisplay;
@@ -48,20 +49,28 @@ public final class CardboardCompatibilitySelfTest {
 
             location.getChunk().load();
             location.clone().add(2, 0, 0).getChunk().load();
-            ItemStack[] source = {new ItemStack(Material.STONE, 3), new ItemStack(Material.DIAMOND, 1)};
+            ItemStack[] source = {new ItemStack(Material.STONE, 3), new ItemStack(Material.DIAMOND_SWORD, 1), null};
             NamespacedKey key = new NamespacedKey(AxGraves.getInstance(), "selftest");
             source[1].editMeta(meta -> {
                 meta.displayName(Component.text("Тест " + Bukkit.getMinecraftVersion()));
                 meta.getPersistentDataContainer().set(key, PersistentDataType.STRING, "preserved");
+                meta.getPersistentDataContainer().set(new NamespacedKey(AxGraves.getInstance(), "selftest_bytes"),
+                        PersistentDataType.BYTE_ARRAY, new byte[]{1, -2, 3});
+                meta.lore(List.of(Component.text("Compatibility lore")));
+                meta.addEnchant(Enchantment.SHARPNESS, 3, true);
             });
             ItemStack[] restored = ItemSerialization.deserialize(ItemSerialization.serialize(source));
-            if (restored.length != 2 || restored[0] == null || restored[0].getType() != Material.STONE || restored[0].getAmount() != 3) {
+            if (restored.length != 3 || restored[0] == null || restored[0].getType() != Material.STONE || restored[0].getAmount() != 3) {
                 throw new IllegalStateException("Bukkit item serialization round-trip failed");
             }
 
             if (!source[1].equals(restored[1]) || !"preserved".equals(
                     restored[1].getItemMeta().getPersistentDataContainer().get(key, PersistentDataType.STRING))) {
                 throw new IllegalStateException("Item metadata round-trip failed");
+            }
+
+            if (restored[2] != null && !restored[2].isEmpty()) {
+                throw new IllegalStateException("Empty item slot was not preserved");
             }
 
             ArmorStand armorStand = (ArmorStand) world.spawnEntity(location, EntityType.ARMOR_STAND);

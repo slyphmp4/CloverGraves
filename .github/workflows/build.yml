@@ -41,6 +41,7 @@ jobs:
           fi
 
       - name: Build and test with MySQL 8.4
+        id: gradle
         shell: bash
         run: |
           set -euo pipefail
@@ -60,24 +61,31 @@ jobs:
           ./gradlew clean build --no-daemon
 
       - name: Test Paper 26.2 build 110
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
         run: python3 .github/scripts/smoke.py paper 26.2
 
       - name: Test Paper 26.3 build 257
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
         run: python3 .github/scripts/smoke.py paper 26.3
 
       - name: Test Paper 26.4 build 70
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
         run: python3 .github/scripts/smoke.py paper 26.4
 
       - name: Test Purpur 26.3 build 2662
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
         run: python3 .github/scripts/smoke.py purpur 26.3
 
       - name: Test Cardboard 26.2.27 on Fabric
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
         run: python3 .github/scripts/smoke.py cardboard 26.2
 
       - name: Test Cardboard 26.3.1 on Fabric
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
         run: python3 .github/scripts/smoke.py cardboard 26.3
 
       - name: Test Cardboard 26.4.1 on Fabric
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
         run: python3 .github/scripts/smoke.py cardboard 26.4
 
       - name: Show server logs on failure
@@ -129,7 +137,7 @@ jobs:
           ### Changes
           - Compiles against the stable Paper 26.2 API and checks the same packaged plugin on Paper and Cardboard 26.2, 26.3 and 26.4, plus Purpur 26.3 build 2662.
           - Paper 26.4 build 70 is an alpha runtime fixture; no alpha API dependency is needed for compilation.
-          - Preserves stored items from 2.2.0 and uses native item bytes for new saves.
+          - Preserves stored items from 2.2.0 and native item bytes from 2.3.0. Cardboard 26.2 uses a bounded component-based format to avoid its missing native serializer override; all supported versions can read it.
           - Handles cancelled deaths, keepInventory, experience-only graves and inventory transfers.
           - Archives unclaimed contents and restores a history entry in one database transaction.
           - Validates permissions, teleport destinations, prices and optional economy availability.
@@ -137,7 +145,7 @@ jobs:
           ### Upgrading
           - Stop the server and back up the plugin directory and any external database before replacing the JAR.
           - Existing permissions, config files and database tables are supported.
-          - New item data requires at least 2.3.0. Restore the backup if rolling back the plugin. Do not downgrade worlds or item data written by a newer Minecraft version.
+          - Component-format item data requires 2.3.1; native item data requires at least 2.3.0. Restore the backup if rolling back the plugin. Do not downgrade worlds or item data written by a newer Minecraft version.
           - Verify the download against SHA256SUMS.txt.
           NOTES
 
