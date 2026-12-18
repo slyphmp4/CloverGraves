@@ -62,7 +62,7 @@ jobs:
       - name: Test Paper 26.4 build 70
         run: python3 .github/scripts/smoke.py paper
 
-      - name: Test Cardboard 26.4.0 on Fabric
+      - name: Test Cardboard 26.4.1 on Fabric
         run: python3 .github/scripts/smoke.py cardboard
 
       - name: Show server logs on failure
@@ -112,7 +112,7 @@ jobs:
           CloverGraves 2.3.0 targets Minecraft 26.4 on Java 25.
 
           ### Changes
-          - Checks the packaged plugin on Paper 26.4 build 70 (alpha) and Cardboard 26.4.0.
+          - Checks the packaged plugin on Paper 26.4 build 70 (alpha) and Cardboard 26.4.1.
           - Preserves stored items from 2.2.0 and uses native item bytes for new saves.
           - Handles cancelled deaths, keepInventory, experience-only graves and inventory transfers.
           - Archives unclaimed contents and restores a history entry in one database transaction.

@@ -46,8 +46,8 @@ def install(folder, platform):
              "https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/0.169.3+26.4/fabric-api-0.169.3+26.4.jar",
              "53b9c4db99453483854381d6147f1ae4865aed50c348a38c3108765e04cdf926")
     download(folder / "mods/Cardboard.jar",
-             "https://github.com/slyphmp4/Cardboard/releases/download/v26.4.0/Cardboard-26.4.0.jar",
-             "f94c2ddaaab8b353b2f68a72baddd1817b2c2e40b78f3209871379ef4fbf32d2")
+             "https://github.com/slyphmp4/Cardboard/releases/download/v26.4.1/Cardboard-26.4.1.jar",
+             "518486d3156979914e6d65e08733d67fad05c4fbb6cbaf2622fc6ee3667ea8dc")
     return "fabric-server-launch.jar"
 
 

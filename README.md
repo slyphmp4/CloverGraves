@@ -51,7 +51,7 @@ The project is designed around Paper 26.4 and Cardboard compatibility without ru
 | PlaceholderAPI | Optional, built against **2.12.3** |
 | Vault | Optional, used for teleport costs |
 
-The 26.4 port pins Paper build 70, an alpha build. The Cardboard test uses [Cardboard 26.4.0](https://github.com/slyphmp4/Cardboard/releases/tag/v26.4.0), Fabric Loader 0.20.1 and Fabric API 0.169.3+26.4.
+The 26.4 port pins Paper build 70, an alpha build. The Cardboard test uses [Cardboard 26.4.1](https://github.com/slyphmp4/Cardboard/releases/tag/v26.4.1), Fabric Loader 0.20.1 and Fabric API 0.169.3+26.4.
 
 The CI pipeline also includes Cardboard-oriented compatibility checks for the modern runtime features CloverGraves uses, including `TextDisplay` behavior and the real grave inventory opening path.
 
