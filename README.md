@@ -7,7 +7,7 @@
 [![Build](https://github.com/slyphmp4/CloverGraves/actions/workflows/build.yml/badge.svg?branch=rewrite)](https://github.com/slyphmp4/CloverGraves/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/slyphmp4/CloverGraves?style=flat-square)](https://github.com/slyphmp4/CloverGraves/releases)
 [![Java](https://img.shields.io/badge/Java-25-555?style=flat-square)](https://openjdk.org/)
-[![Paper](https://img.shields.io/badge/Paper-26.4-555?style=flat-square)](https://papermc.io/)
+[![Paper](https://img.shields.io/badge/Paper-26.2--26.4-555?style=flat-square)](https://papermc.io/)
 [![License](https://img.shields.io/badge/license-MIT-555?style=flat-square)](LICENSE)
 
 [Releases](https://github.com/slyphmp4/CloverGraves/releases) · [Builds](https://github.com/slyphmp4/CloverGraves/actions) · [Issues](https://github.com/slyphmp4/CloverGraves/issues)
@@ -22,7 +22,7 @@ CloverGraves keeps a death recoverable without turning it into a permanent keep-
 
 When a player dies, configured inventory contents and experience are captured into a persistent grave. The grave is represented by a protected player-head marker and a native `TextDisplay` hologram, can survive server restarts, and disappears once its contents are recovered or its lifetime expires.
 
-The project is designed around Paper 26.4 and Cardboard compatibility without runtime NMS, CraftBukkit internals or an AxAPI dependency.
+The project is designed around Paper and Cardboard 26.2 through 26.4 compatibility without runtime NMS, CraftBukkit internals or an AxAPI dependency.
 
 ### At a glance
 
@@ -44,14 +44,14 @@ The project is designed around Paper 26.4 and Cardboard compatibility without ru
 
 | Component | Version / notes |
 | --- | --- |
-| Minecraft / Paper build target | **26.4** |
+| Minecraft / Paper build target | **26.2–26.4** |
 | Java | **25** |
-| Paper API build | `26.4.build.70-alpha` |
-| Bukkit `api-version` | `26.4` |
+| Paper API build | `26.2.build.110-stable` |
+| Bukkit `api-version` | `26.2` |
 | PlaceholderAPI | Optional, built against **2.12.3** |
 | Vault | Optional, used for teleport costs |
 
-The 26.4 port pins Paper build 70, an alpha build. The Cardboard test uses [Cardboard 26.4.1](https://github.com/slyphmp4/Cardboard/releases/tag/v26.4.1), Fabric Loader 0.20.1 and Fabric API 0.169.3+26.4.
+One JAR is built against the stable 26.2 API. CI launches it on Paper 26.2 (build 110), 26.3 (build 257) and 26.4 (build 70, alpha), Purpur 26.3 (build 2662), and Cardboard 26.2.27, 26.3.1 and 26.4.1 with the matching Fabric dependencies.
 
 The CI pipeline also includes Cardboard-oriented compatibility checks for the modern runtime features CloverGraves uses, including `TextDisplay` behavior and the real grave inventory opening path.
 
@@ -59,7 +59,7 @@ The CI pipeline also includes Cardboard-oriented compatibility checks for the mo
 
 ## Installation
 
-1. Obtain `CloverGraves-2.3.0.jar` from a successful [26.4 build](https://github.com/slyphmp4/CloverGraves/actions) or run `./gradlew clean build` on this revision.
+1. Obtain `CloverGraves-2.3.1.jar` from a successful [build](https://github.com/slyphmp4/CloverGraves/actions) or run `./gradlew clean build` on this revision.
 2. Put the JAR into the server's `plugins/` directory.
 3. Start the server once to generate `config.yml` and `messages.yml`.
 4. Review grave lifetime, storage, protection and teleport settings.
@@ -405,7 +405,7 @@ CloverGraves avoids runtime NMS and CraftBukkit internals. Modern holograms use 
 
 The build workflow performs source/JAR checks and runtime-oriented compatibility validation before publishing artifacts.
 
-The CI smoke tests verify SHA-256 checksums for server downloads and launch Paper and Cardboard in separate temporary worlds. Both servers must complete startup, pass the item metadata, inventory, marker and TextDisplay checks, and disable the plugin cleanly.
+The CI smoke tests verify checksums for server downloads and launch Paper, Purpur and Cardboard in separate temporary worlds. Every runtime must complete startup, pass the item metadata, inventory, marker and TextDisplay checks, and disable the plugin cleanly. The JAR supports multiple Minecraft versions; this does not make Minecraft worlds or item data safe to downgrade.
 
 For Cardboard-specific bug reports, include the CloverGraves version, Cardboard build or commit and the relevant server log.
 

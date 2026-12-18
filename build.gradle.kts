@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.slyph"
-version = "2.3.0"
+version = "2.3.1"
 
 repositories {
     if (System.getenv("GITHUB_ACTIONS") == "true") {
@@ -23,7 +23,7 @@ repositories {
     }
 }
 
-val paperApi = "io.papermc.paper:paper-api:26.4.build.70-alpha"
+val paperApi = "io.papermc.paper:paper-api:26.2.build.110-stable"
 
 dependencies {
     compileOnly(paperApi)
@@ -109,7 +109,7 @@ val verifyReleaseJar = tasks.register("verifyReleaseJar") {
                 "Release JAR contains a server-provided API"
             }
             val metadata = jar.getInputStream(checkNotNull(jar.getEntry("plugin.yml"))).bufferedReader().use { it.readLines() }
-            check("api-version: '26.4'" in metadata && "version: '$pluginVersion'" in metadata)
+            check("api-version: '26.2'" in metadata && "version: '$pluginVersion'" in metadata)
             val entry = checkNotNull(jar.getEntry("META-INF/services/java.sql.Driver"))
             val drivers = jar.getInputStream(entry).bufferedReader().use { it.readLines().toSet() }
             val required = setOf("org.h2.Driver", "org.sqlite.JDBC", "com.mysql.cj.jdbc.Driver")

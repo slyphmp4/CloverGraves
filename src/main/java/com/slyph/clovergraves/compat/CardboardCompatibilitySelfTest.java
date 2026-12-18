@@ -51,7 +51,7 @@ public final class CardboardCompatibilitySelfTest {
             ItemStack[] source = {new ItemStack(Material.STONE, 3), new ItemStack(Material.DIAMOND, 1)};
             NamespacedKey key = new NamespacedKey(AxGraves.getInstance(), "selftest");
             source[1].editMeta(meta -> {
-                meta.displayName(Component.text("Тест 26.4"));
+                meta.displayName(Component.text("Тест " + Bukkit.getMinecraftVersion()));
                 meta.getPersistentDataContainer().set(key, PersistentDataType.STRING, "preserved");
             });
             ItemStack[] restored = ItemSerialization.deserialize(ItemSerialization.serialize(source));
@@ -175,9 +175,9 @@ public final class CardboardCompatibilitySelfTest {
             if (!lifecycleGrave.isRemoved()) throw new IllegalStateException("test grave was not removed");
             lifecycleGrave = null;
 
-            CloverLogger.info("CLOVERGRAVES_CARDBOARD_26_4_SELFTEST_PASS");
+            CloverLogger.info("CLOVERGRAVES_COMPAT_SELFTEST_PASS");
         } catch (Throwable throwable) {
-            CloverLogger.error("CLOVERGRAVES_CARDBOARD_26_4_SELFTEST_FAIL", throwable);
+            CloverLogger.error("CLOVERGRAVES_COMPAT_SELFTEST_FAIL", throwable);
             Bukkit.getPluginManager().disablePlugin(AxGraves.getInstance());
         } finally {
             if (lifecycleGrave != null) {
