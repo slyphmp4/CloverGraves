@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
 
@@ -41,6 +41,7 @@ jobs:
           fi
 
       - name: Build and test with MySQL 8.4
+        id: gradle
         shell: bash
         run: |
           set -euo pipefail
@@ -59,11 +60,33 @@ jobs:
           test -n "$CLOVERGRAVES_MYSQL_PORT"
           ./gradlew clean build --no-daemon
 
+      - name: Test Paper 26.2 build 110
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
+        run: python3 .github/scripts/smoke.py paper 26.2
+
+      - name: Test Paper 26.3 build 257
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
+        run: python3 .github/scripts/smoke.py paper 26.3
+
       - name: Test Paper 26.4 build 70
-        run: python3 .github/scripts/smoke.py paper
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
+        run: python3 .github/scripts/smoke.py paper 26.4
+
+      - name: Test Purpur 26.3 build 2662
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
+        run: python3 .github/scripts/smoke.py purpur 26.3
+
+      - name: Test Cardboard 26.2.27 on Fabric
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
+        run: python3 .github/scripts/smoke.py cardboard 26.2
+
+      - name: Test Cardboard 26.3.1 on Fabric
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
+        run: python3 .github/scripts/smoke.py cardboard 26.3
 
       - name: Test Cardboard 26.4.1 on Fabric
-        run: python3 .github/scripts/smoke.py cardboard
+        if: ${{ !cancelled() && steps.gradle.outcome == 'success' }}
+        run: python3 .github/scripts/smoke.py cardboard 26.4
 
       - name: Show server logs on failure
         if: failure()
@@ -79,7 +102,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/rewrite' && github.event.head_commit.message == 'Release CloverGraves 2.3.0'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/rewrite' && github.event.head_commit.message == 'Release CloverGraves 2.3.1'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -93,14 +116,14 @@ jobs:
           name: CloverGraves-${{ github.sha }}
           path: release
 
-      - name: Publish CloverGraves 2.3.0
+      - name: Publish CloverGraves 2.3.1
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG='v2.3.0'
-          TARGET='release/CloverGraves-2.3.0.jar'
+          TAG='v2.3.1'
+          TARGET='release/CloverGraves-2.3.1.jar'
           JAR="$(find release -maxdepth 1 -name 'CloverGraves-*.jar' ! -name '*-unshaded.jar' | head -n 1)"
           test -n "$JAR"
           if [ "$JAR" != "$TARGET" ]; then
@@ -109,11 +132,12 @@ jobs:
           sha256sum "$TARGET" | sed 's#release/##' > release/SHA256SUMS.txt
 
           cat > release-notes.md <<'NOTES'
-          CloverGraves 2.3.0 targets Minecraft 26.4 on Java 25.
+          CloverGraves 2.3.1 restores one-JAR compatibility across Minecraft 26.2, 26.3 and 26.4 on Java 25.
 
           ### Changes
-          - Checks the packaged plugin on Paper 26.4 build 70 (alpha) and Cardboard 26.4.1.
-          - Preserves stored items from 2.2.0 and uses native item bytes for new saves.
+          - Compiles against the stable Paper 26.2 API and checks the same packaged plugin on Paper and Cardboard 26.2, 26.3 and 26.4, plus Purpur 26.3 build 2662.
+          - Paper 26.4 build 70 is an alpha runtime fixture; no alpha API dependency is needed for compilation.
+          - Preserves stored items from 2.2.0 and native item bytes from 2.3.0. Cardboard 26.2 uses a bounded component-based format to avoid its missing native serializer override; all supported versions can read it.
           - Handles cancelled deaths, keepInventory, experience-only graves and inventory transfers.
           - Archives unclaimed contents and restores a history entry in one database transaction.
           - Validates permissions, teleport destinations, prices and optional economy availability.
@@ -121,17 +145,17 @@ jobs:
           ### Upgrading
           - Stop the server and back up the plugin directory and any external database before replacing the JAR.
           - Existing permissions, config files and database tables are supported.
-          - New item data requires 2.3.0. Restore the backup if rolling back the plugin.
+          - Component-format item data requires 2.3.1; native item data requires at least 2.3.0. Restore the backup if rolling back the plugin. Do not downgrade worlds or item data written by a newer Minecraft version.
           - Verify the download against SHA256SUMS.txt.
           NOTES
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$TARGET" release/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "$TAG" --title 'CloverGraves 2.3.0' --notes-file release-notes.md --latest --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title 'CloverGraves 2.3.1' --notes-file release-notes.md --latest --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" "$TARGET" release/SHA256SUMS.txt \
               --target "$GITHUB_SHA" \
-              --title 'CloverGraves 2.3.0' \
+              --title 'CloverGraves 2.3.1' \
               --notes-file release-notes.md \
               --latest \
               --repo "$GITHUB_REPOSITORY"

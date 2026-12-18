@@ -122,10 +122,12 @@ public final class AxGraves extends JavaPlugin {
         if (CONFIG.getBoolean("update-notifier.enabled", true)) new UpdateNotifier();
 
         String server = (Bukkit.getName() + " " + Bukkit.getVersion()).toLowerCase(Locale.ROOT);
-        if (server.contains("cardboard") && "26.4".equals(Bukkit.getMinecraftVersion())) {
-            CloverLogger.info("Cardboard 26.4 detected; CloverGraves is using native Bukkit TextDisplay holograms");
-        } else if (!"26.4".equals(Bukkit.getMinecraftVersion())) {
-            CloverLogger.warn("CloverGraves targets Minecraft/Cardboard 26.4; detected Minecraft {}", Bukkit.getMinecraftVersion());
+        String minecraft = Bukkit.getMinecraftVersion();
+        if (!java.util.Set.of("26.2", "26.3", "26.4").contains(minecraft)) {
+            CloverLogger.warn("CloverGraves is tested on Minecraft 26.2 through 26.4; detected Minecraft {}", minecraft);
+        }
+        if (server.contains("cardboard")) {
+            CloverLogger.info("Cardboard {} detected; CloverGraves is using native Bukkit TextDisplay holograms", minecraft);
         }
     }
 
